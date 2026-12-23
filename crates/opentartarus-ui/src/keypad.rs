@@ -30,13 +30,11 @@ const CORNER_THUMB: f32 = 12.0;
 const CORNER_DPAD: f32 = 7.0;
 const SELECTED_GLOW_WIDTH: f32 = 4.0;
 
-/// The glyph a non-binding key shows when it has no binding of its own.
+/// The glyph a key with no number shows in the middle when it has no binding
+/// of its own. The wheel and mode keys are not here: their glyph is a corner
+/// mark, so the middle is free for the binding (see `corner_mark`).
 fn face_glyph(id: KeyId) -> Option<&'static str> {
     match id {
-        KeyId::WheelUp => Some(theme::WHEEL_UP_GLYPH),
-        KeyId::WheelClick => Some(theme::WHEEL_CLICK_GLYPH),
-        KeyId::WheelDown => Some(theme::WHEEL_DOWN_GLYPH),
-        KeyId::Mode => Some(theme::MODE_LABEL),
         KeyId::ThumbN | KeyId::AnalogUp => Some("\u{2191}"),
         KeyId::ThumbS | KeyId::AnalogDown => Some("\u{2193}"),
         KeyId::ThumbW | KeyId::AnalogLeft => Some("\u{2190}"),
@@ -62,6 +60,33 @@ fn key_number(id: KeyId, model: Option<DeviceModel>) -> Option<String> {
         .position(|candidate| *candidate == id)
         .map(|index| format!("{:02}", index + 1))
         .or_else(|| (id == KeyId::Kp20).then(|| String::from("20")))
+}
+
+/// The mark printed in a key's top-left corner: the number on the numbered
+/// keys, and on the wheel and mode keys the glyph that says which control it
+/// is. Those four carried their glyph in the middle before, which left no
+/// room for the binding, so a bound wheel key never showed what it sends.
+fn corner_mark(id: KeyId, model: Option<DeviceModel>) -> Option<String> {
+    if let Some(number) = key_number(id, model) {
+        return Some(number);
+    }
+    match id {
+        KeyId::WheelUp => Some(String::from(theme::WHEEL_UP_GLYPH)),
+        KeyId::WheelClick => Some(String::from(theme::WHEEL_CLICK_GLYPH)),
+        KeyId::WheelDown => Some(String::from(theme::WHEEL_DOWN_GLYPH)),
+        KeyId::Mode => Some(String::from(theme::MODE_LABEL)),
+        _ => None,
+    }
+}
+
+/// What a key shows in its middle: the binding it sends, or, for a key with
+/// no corner mark of its own, the glyph that says which control it is.
+fn face_text(id: KeyId, binding: Option<&Action>) -> Option<String> {
+    let label = bind_label(binding);
+    if !label.is_empty() {
+        return Some(label);
+    }
+    face_glyph(id).map(String::from)
 }
 
 pub(crate) fn corner_for(id: KeyId, model: Option<DeviceModel>) -> f32 {
@@ -178,9 +203,9 @@ impl Program<Message> for Keypad {
                         .with_width(theme::BORDER_SELECTED),
                 );
             }
-            if let Some(number) = key_number(id, self.model) {
+            if let Some(mark) = corner_mark(id, self.model) {
                 frame.fill_text(Text {
-                    content: number,
+                    content: mark,
                     position: Point::new(rect.x + NUMBER_INSET, rect.y + NUMBER_INSET),
                     color: faint_color,
                     size: iced::Pixels(KEY_NUMBER_TEXT),
@@ -189,16 +214,18 @@ impl Program<Message> for Keypad {
                     ..Text::default()
                 });
             }
+            // A key unbound in the Hypershift layer shows, faint, what it
+            // keeps sending from the base layer.
             let label = bind_label(binding);
             let fallback = bind_label(self.fallback.get(&id));
             let (content, color) = if !label.is_empty() {
-                (label, text_color)
+                (Some(label), text_color)
             } else if !fallback.is_empty() && !held_layer_key {
-                (fallback, faint_color)
+                (Some(fallback), faint_color)
             } else {
-                (face_glyph(id).unwrap_or_default().to_string(), faint_color)
+                (face_text(id, None), faint_color)
             };
-            if !content.is_empty() {
+            if let Some(content) = content {
                 frame.fill_text(Text {
                     content,
                     position: Point::new(rect.center_x(), rect.center_y()),
@@ -298,19 +325,22 @@ const GRID_ROW_KEYS: [KeyId; 19] = [
     KeyId::Kp18,
     KeyId::Kp19,
 ];
-const WHEEL_COLUMN_KEYS: [KeyId; 4] = [
-    KeyId::WheelUp,
-    KeyId::WheelClick,
-    KeyId::WheelDown,
-    KeyId::Mode,
-];
+/// The wheel column, right of the grid. The mode button is not here: on the
+/// physical pad it sits above the thumb pad, which is where it is drawn.
+const WHEEL_COLUMN_KEYS: [KeyId; 3] = [KeyId::WheelUp, KeyId::WheelClick, KeyId::WheelDown];
 
 const KEY_WIDTH: f32 = 50.0;
 const KEY_HEIGHT: f32 = 44.0;
 const KEY_GAP: f32 = 8.0;
 const ROW4_WIDE_KEY_SCALE: f32 = 1.5;
-const WHEEL_WIDTH: f32 = 38.0;
-const WHEEL_HEIGHT: f32 = 28.0;
+/// As wide as a keycap, so a binding label has the same room on the wheel
+/// cells as it has on every other key.
+const WHEEL_WIDTH: f32 = KEY_WIDTH;
+const WHEEL_HEIGHT: f32 = 36.0;
+/// The mode button, drawn above the thumb pad and as wide as it.
+const MODE_WIDTH: f32 = DPAD_WIDTH;
+const MODE_HEIGHT: f32 = 26.0;
+const MODE_GAP: f32 = 8.0;
 const THUMB_KEY_WIDTH: f32 = 74.0;
 const THUMB_KEY_HEIGHT: f32 = 52.0;
 const THUMB_CLUSTER_GAP: f32 = 22.0;
@@ -330,10 +360,12 @@ const DPAD_WIDTH: f32 =
     DPAD_CELL_WIDTH * DPAD_COLUMNS as f32 + DPAD_GAP * (DPAD_COLUMNS as f32 - 1.0);
 const DPAD_HEIGHT: f32 = DPAD_CELL_HEIGHT * DPAD_ROWS as f32 + DPAD_GAP * (DPAD_ROWS as f32 - 1.0);
 const THUMB_ROW_WIDTH: f32 = THUMB_KEY_WIDTH + THUMB_CLUSTER_GAP + DPAD_WIDTH;
-/// `DPAD_HEIGHT` (88) exceeds `THUMB_KEY_HEIGHT` (52).
+/// The mode button and the thumb pad under it, stacked.
+const THUMB_PAD_STACK_HEIGHT: f32 = MODE_HEIGHT + MODE_GAP + DPAD_HEIGHT;
+/// `THUMB_PAD_STACK_HEIGHT` (122) exceeds `THUMB_KEY_HEIGHT` (52).
 /// `derived_constants_pick_the_larger_term` guards this.
-const THUMB_ROW_HEIGHT: f32 = DPAD_HEIGHT;
-/// `TOP_WIDTH` (328) exceeds `THUMB_ROW_WIDTH` (196). Same guard.
+const THUMB_ROW_HEIGHT: f32 = THUMB_PAD_STACK_HEIGHT;
+/// `TOP_WIDTH` (340) exceeds `THUMB_ROW_WIDTH` (196). Same guard.
 const NATURAL_WIDTH: f32 = TOP_WIDTH;
 const NATURAL_HEIGHT: f32 = GRID_HEIGHT + SECTION_GAP + THUMB_ROW_HEIGHT;
 
@@ -345,25 +377,16 @@ const HALF: f32 = 2.0;
 /// comically large on a maximised window.
 const MAX_SCALE: f32 = 2.0;
 
-/// The eight thumb-pad directions, by 3x3 cell. The centre cell is absent on
-/// purpose: it is drawn as a label but is not clickable.
-const THUMB_PAD_CELLS: [(KeyId, usize, usize); 8] = [
-    (KeyId::ThumbNw, 0, 0),
+/// The V2's thumb pad and the Pro's stick both send the four cardinal
+/// directions and no diagonals, so both use the four edge cells of a 3x3
+/// grid. The corner and centre cells are absent on purpose: a corner push
+/// holds two directions, and the centre is drawn as a label that is not
+/// clickable.
+const THUMB_CARDINAL_CELLS: [(KeyId, usize, usize); 4] = [
     (KeyId::ThumbN, 1, 0),
-    (KeyId::ThumbNe, 2, 0),
     (KeyId::ThumbW, 0, 1),
     (KeyId::ThumbE, 2, 1),
-    (KeyId::ThumbSw, 0, 2),
     (KeyId::ThumbS, 1, 2),
-    (KeyId::ThumbSe, 2, 2),
-];
-
-/// The Pro's analog stick uses the four edge cells of the same 3x3 grid.
-const ANALOG_PAD_CELLS: [(KeyId, usize, usize); 4] = [
-    (KeyId::AnalogUp, 1, 0),
-    (KeyId::AnalogLeft, 0, 1),
-    (KeyId::AnalogRight, 2, 1),
-    (KeyId::AnalogDown, 1, 2),
 ];
 
 /// Uniform scale and offset that centre the natural-size cluster in `size`.
@@ -514,13 +537,17 @@ pub(crate) fn key_rects(size: Size, model: Option<DeviceModel>) -> Vec<(KeyId, R
     ));
 
     let pad_left = row_left + THUMB_KEY_WIDTH + THUMB_CLUSTER_GAP;
-    let cells: &[(KeyId, usize, usize)] = match model {
-        Some(DeviceModel::Pro) => &ANALOG_PAD_CELLS,
-        _ => &THUMB_PAD_CELLS,
-    };
-    for (id, column, row) in cells {
+    // The mode button sits straight above the thumb pad, where it sits on the
+    // pad itself.
+    out.push((
+        KeyId::Mode,
+        place(pad_left, row_top, MODE_WIDTH, MODE_HEIGHT),
+    ));
+
+    let pad_top = row_top + MODE_HEIGHT + MODE_GAP;
+    for (id, column, row) in &THUMB_CARDINAL_CELLS {
         let cell_x = pad_left + *column as f32 * (DPAD_CELL_WIDTH + DPAD_GAP);
-        let cell_y = row_top + *row as f32 * (DPAD_CELL_HEIGHT + DPAD_GAP);
+        let cell_y = pad_top + *row as f32 * (DPAD_CELL_HEIGHT + DPAD_GAP);
         out.push((
             *id,
             place(cell_x, cell_y, DPAD_CELL_WIDTH, DPAD_CELL_HEIGHT),
@@ -537,7 +564,7 @@ fn thumb_pad_center_rect(size: Size) -> Rectangle {
     let row_left = (NATURAL_WIDTH - THUMB_ROW_WIDTH) / HALF;
     let pad_left = row_left + THUMB_KEY_WIDTH + THUMB_CLUSTER_GAP;
     let x = pad_left + DPAD_CELL_WIDTH + DPAD_GAP;
-    let y = row_top + DPAD_CELL_HEIGHT + DPAD_GAP;
+    let y = row_top + MODE_HEIGHT + MODE_GAP + DPAD_CELL_HEIGHT + DPAD_GAP;
     Rectangle::new(
         Point::new(offset_x + x * scale, offset_y + y * scale),
         Size::new(DPAD_CELL_WIDTH * scale, DPAD_CELL_HEIGHT * scale),
@@ -554,7 +581,7 @@ pub fn widget(keypad: Keypad) -> iced::Element<'static, Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use opentartarus_core::types::{DeviceModel, KeyId};
+    use opentartarus_core::types::{DeviceModel, KeyId, KeyToken};
 
     const BIG: Size = Size::new(900.0, 700.0);
     const TIGHT: Size = Size::new(220.0, 180.0);
@@ -576,56 +603,44 @@ mod tests {
             top_width >= thumb_row_width,
             "NATURAL_WIDTH must be TOP_WIDTH"
         );
-        let dpad_height = DPAD_HEIGHT;
+        let stack_height = THUMB_PAD_STACK_HEIGHT;
         let thumb_key_height = THUMB_KEY_HEIGHT;
         assert!(
-            dpad_height >= thumb_key_height,
-            "THUMB_ROW_HEIGHT must be DPAD_HEIGHT"
+            stack_height >= thumb_key_height,
+            "THUMB_ROW_HEIGHT must be THUMB_PAD_STACK_HEIGHT"
         );
         assert_eq!(NATURAL_WIDTH, TOP_WIDTH);
-        assert_eq!(THUMB_ROW_HEIGHT, DPAD_HEIGHT);
+        assert_eq!(THUMB_ROW_HEIGHT, THUMB_PAD_STACK_HEIGHT);
         assert_eq!(GRID_ROW_LENGTHS.iter().sum::<usize>(), GRID_ROW_KEYS.len());
     }
 
     #[test]
-    fn v2_returns_every_key_once_and_no_analog() {
-        let got = ids(BIG, Some(DeviceModel::V2));
-        assert_eq!(got.len(), 32, "20 grid + 4 wheel column + 8 thumb");
-        let mut sorted = got.clone();
-        sorted.sort();
-        sorted.dedup();
-        assert_eq!(sorted.len(), got.len(), "no key may appear twice");
-        assert!(got.contains(&KeyId::ThumbNw));
-        assert!(got.contains(&KeyId::ThumbSe));
-        assert!(!got.iter().any(|id| matches!(
-            id,
-            KeyId::AnalogUp | KeyId::AnalogDown | KeyId::AnalogLeft | KeyId::AnalogRight
-        )));
-    }
-
-    #[test]
-    fn pro_swaps_the_thumb_pad_for_the_analog_stick() {
-        let got = ids(BIG, Some(DeviceModel::Pro));
-        assert_eq!(got.len(), 28, "20 grid + 4 wheel column + 4 analog");
-        for id in [
-            KeyId::AnalogUp,
-            KeyId::AnalogDown,
-            KeyId::AnalogLeft,
-            KeyId::AnalogRight,
-        ] {
-            assert!(got.contains(&id), "missing {id:?}");
+    fn the_v2_and_the_pro_draw_the_same_keys_and_no_diagonals() {
+        // Both pads have 20 keys, a wheel and four thumb directions. The
+        // diagonal cells are not drawn: neither pad sends a diagonal of
+        // its own.
+        for model in [DeviceModel::V2, DeviceModel::Pro] {
+            let got = ids(BIG, Some(model));
+            assert_eq!(
+                got.len(),
+                28,
+                "{model:?}: 20 grid + 3 wheel + mode + 4 thumb directions"
+            );
+            let mut sorted = got.clone();
+            sorted.sort();
+            sorted.dedup();
+            assert_eq!(sorted.len(), got.len(), "{model:?}: no key twice");
+            for id in [KeyId::ThumbN, KeyId::ThumbE, KeyId::ThumbS, KeyId::ThumbW] {
+                assert!(got.contains(&id), "{model:?} missing {id:?}");
+            }
+            for id in KeyId::ALL {
+                assert_eq!(
+                    got.contains(&id),
+                    model.has_key(id),
+                    "{model:?}: drawn keys and has_key disagree on {id:?}"
+                );
+            }
         }
-        assert!(!got.iter().any(|id| matches!(
-            id,
-            KeyId::ThumbN
-                | KeyId::ThumbNe
-                | KeyId::ThumbE
-                | KeyId::ThumbSe
-                | KeyId::ThumbS
-                | KeyId::ThumbSw
-                | KeyId::ThumbW
-                | KeyId::ThumbNw
-        )));
     }
 
     #[test]
@@ -835,6 +850,100 @@ mod tests {
     }
 
     #[test]
+    fn the_mode_button_sits_straight_above_the_thumb_pad() {
+        let rects = key_rects(BIG, Some(DeviceModel::V2));
+        let rect_of = |id: KeyId| rects.iter().find(|(k, _)| *k == id).unwrap().1;
+        let mode = rect_of(KeyId::Mode);
+        let north = rect_of(KeyId::ThumbN);
+        let west = rect_of(KeyId::ThumbW);
+        let east = rect_of(KeyId::ThumbE);
+        assert!(
+            mode.y + mode.height <= north.y + f32::EPSILON,
+            "mode must sit above the pad"
+        );
+        // It spans the pad, so it reads as part of that cluster.
+        assert!((mode.x - west.x).abs() < 0.5, "mode must start at the pad");
+        assert!(
+            (mode.x + mode.width - (east.x + east.width)).abs() < 0.5,
+            "mode must end at the pad"
+        );
+        // And it is no longer in the wheel column.
+        let wheel = rect_of(KeyId::WheelDown);
+        assert!(mode.x < wheel.x, "mode must leave the wheel column");
+    }
+
+    #[test]
+    fn the_wheel_column_holds_only_the_three_wheel_actions() {
+        assert_eq!(WHEEL_COLUMN_KEYS.len(), 3);
+        assert!(!WHEEL_COLUMN_KEYS.contains(&KeyId::Mode));
+        let rects = key_rects(BIG, Some(DeviceModel::V2));
+        let rect_of = |id: KeyId| rects.iter().find(|(k, _)| *k == id).unwrap().1;
+        let up = rect_of(KeyId::WheelUp);
+        let click = rect_of(KeyId::WheelClick);
+        let down = rect_of(KeyId::WheelDown);
+        assert!(up.y < click.y && click.y < down.y, "up, click, then down");
+        for rect in [up, click, down] {
+            assert!((rect.x - up.x).abs() < 0.5, "one column");
+        }
+    }
+
+    #[test]
+    fn a_wheel_or_mode_key_marks_which_control_it_is_so_its_binding_can_show() {
+        // The glyph is a corner mark, not the middle label, so a bound wheel
+        // key shows both which control it is and what it sends.
+        for (id, mark) in [
+            (KeyId::WheelUp, theme::WHEEL_UP_GLYPH),
+            (KeyId::WheelClick, theme::WHEEL_CLICK_GLYPH),
+            (KeyId::WheelDown, theme::WHEEL_DOWN_GLYPH),
+            (KeyId::Mode, theme::MODE_LABEL),
+        ] {
+            assert_eq!(
+                corner_mark(id, Some(DeviceModel::V2)).as_deref(),
+                Some(mark)
+            );
+            // Unbound, the middle stays empty: the corner mark names the key.
+            assert_eq!(face_text(id, None), None, "{id:?} must not fill its middle");
+            // Bound, the middle shows what it sends, and the mark stays.
+            let bound = Action::Key {
+                key: KeyToken::Q,
+                modifiers: Vec::new(),
+            };
+            assert_eq!(face_text(id, Some(&bound)).as_deref(), Some("Q"));
+            assert_eq!(
+                corner_mark(id, Some(DeviceModel::V2)).as_deref(),
+                Some(mark)
+            );
+        }
+    }
+
+    #[test]
+    fn a_thumb_direction_keeps_its_arrow_in_the_middle_until_it_is_bound() {
+        assert_eq!(corner_mark(KeyId::ThumbN, Some(DeviceModel::V2)), None);
+        assert!(
+            face_text(KeyId::ThumbN, None).is_some(),
+            "the arrow belongs in the middle"
+        );
+        let bound = Action::Key {
+            key: KeyToken::W,
+            modifiers: Vec::new(),
+        };
+        assert_eq!(face_text(KeyId::ThumbN, Some(&bound)).as_deref(), Some("W"));
+    }
+
+    #[test]
+    fn a_numbered_key_marks_its_number_and_nothing_else() {
+        assert_eq!(
+            corner_mark(KeyId::Kp01, Some(DeviceModel::V2)).as_deref(),
+            Some("01")
+        );
+        assert_eq!(
+            corner_mark(KeyId::Kp20, Some(DeviceModel::V2)).as_deref(),
+            Some("20")
+        );
+        assert_eq!(corner_mark(KeyId::ThumbN, Some(DeviceModel::V2)), None);
+    }
+
+    #[test]
     fn the_thumb_key_sits_below_every_grid_row() {
         let rects = key_rects(BIG, Some(DeviceModel::V2));
         let thumb = rects.iter().find(|(id, _)| *id == KeyId::Kp20).unwrap().1;
@@ -888,7 +997,12 @@ mod tests {
         // stay inside the canvas at every size, or an edge key loses part of
         // itself. This is the case the user saw: a snug fit put the leftmost
         // column's outer edge exactly on the canvas boundary.
-        for size in [TIGHT, BIG, Size::new(550.0, 550.0), Size::new(328.0, 304.0)] {
+        for size in [
+            TIGHT,
+            BIG,
+            Size::new(550.0, 550.0),
+            Size::new(NATURAL_WIDTH, NATURAL_HEIGHT),
+        ] {
             for (id, rect) in key_rects(size, Some(DeviceModel::V2)) {
                 let glow = SELECTED_GLOW_WIDTH / HALF;
                 assert!(

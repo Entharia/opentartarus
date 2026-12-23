@@ -1,13 +1,13 @@
 use crate::client::{self, FixPermissionsOutcome, Outgoing};
 use crate::keys::{
-    capture_window_key, is_combo_id, is_hex_input_id, is_new_profile_id, is_save_preset_id,
-    query_focused_id, submit_record_key_params, submit_record_mouse_params, KeyCapture,
-    NEW_PROFILE_INPUT_ID, SAVE_PRESET_INPUT_ID,
+    capture_window_key, is_combo_id, is_hex_input_id, is_new_profile_id, is_rename_profile_id,
+    is_save_preset_id, query_focused_id, submit_record_key_params, submit_record_mouse_params,
+    KeyCapture, NEW_PROFILE_INPUT_ID, RENAME_PROFILE_INPUT_ID, SAVE_PRESET_INPUT_ID,
 };
 use crate::theme;
 use iced::advanced::widget::Id;
 use iced::futures::channel::mpsc;
-use iced::keyboard::key::Named;
+use iced::keyboard::key::{Code, Named, Physical};
 use iced::keyboard::{self, Key};
 use iced::mouse;
 use iced::widget::text_input;
@@ -108,18 +108,28 @@ pub enum Message {
     ComboFocusChanged(Option<Id>),
     ComboKey {
         key: Key,
+        physical: Physical,
         modifiers: keyboard::Modifiers,
     },
     ComboKeyResolved {
         key: Key,
+        physical: Physical,
         modifiers: keyboard::Modifiers,
         focused: Option<Id>,
     },
     HoldRepeat(bool),
+    /// The one-time release check has answered. `None` means no news, which
+    /// is also what being offline looks like.
+    UpdateChecked(Option<String>),
+    OpenReleases,
+    DismissUpdate,
     MousePick(MouseTarget),
     /// Binds the selected key to one key that the combo box cannot type,
     /// such as a bare Shift.
     KeyPick(KeyToken),
+    /// Adds a modifier to the selected key binding, or takes it away. The
+    /// key itself is kept, which is what tells this apart from `KeyPick`.
+    ToggleModifier(Modifier),
     AddMacroStep,
     DeleteMacroStep(usize),
     MacroDelay(usize, String),
@@ -178,6 +188,11 @@ pub enum Message {
     /// Opens the inline name box at the bottom of the profile list.
     StartNewProfile,
     NewProfileNameChanged(String),
+    /// Opens the rename box on the profile with this id.
+    StartRenameProfile(String),
+    RenameProfileNameChanged(String),
+    SubmitRenameProfile,
+    CancelRenameProfile,
     /// Creates the profile from the typed name, as a copy of the selected one.
     SubmitNewProfile,
     CancelNewProfile,
@@ -244,6 +259,9 @@ pub struct App {
     pub evdev_ok: bool,
     pub uinput_ok: bool,
     pub grab_conflict: Option<String>,
+    /// The tag of a newer release, once the start-up check has found one.
+    /// Cleared when the user dismisses the notice, so it shows once.
+    pub update_tag: Option<String>,
     pub bindings: BTreeMap<KeyId, Action>,
     /// The active profile's Hypershift layer (V2 Pro only).
     pub hypershift_bindings: BTreeMap<KeyId, Action>,
@@ -295,6 +313,9 @@ pub struct App {
     /// `Some` while the inline name box at the bottom of the profile list is
     /// open; the text is what has been typed so far.
     pub new_profile_name: Option<String>,
+    /// The profile being renamed and the name typed so far. `None` when no
+    /// rename box is open.
+    pub renaming_profile: Option<(String, String)>,
     /// How the active profile reads the thumbstick.
     pub stick_mode: StickMode,
     /// How far the stick is turned, the same for every profile.
@@ -316,6 +337,7 @@ impl Default for App {
             evdev_ok: true,
             uinput_ok: true,
             grab_conflict: None,
+            update_tag: None,
             bindings: BTreeMap::new(),
             hypershift_bindings: BTreeMap::new(),
             layer: Layer::Base,
@@ -352,6 +374,7 @@ impl Default for App {
             preview_time: 0.0,
             window_focused: true,
             new_profile_name: None,
+            renaming_profile: None,
             stick_mode: StickMode::default(),
             stick_rotation_deg: 0,
         }
@@ -378,9 +401,16 @@ impl App {
                 Subscription::none()
             },
             event::listen_with(|event, _status, _id| match event {
-                Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
-                    Some(Message::ComboKey { key, modifiers })
-                }
+                Event::Keyboard(keyboard::Event::KeyPressed {
+                    key,
+                    physical_key,
+                    modifiers,
+                    ..
+                }) => Some(Message::ComboKey {
+                    key,
+                    physical: physical_key,
+                    modifiers,
+                }),
                 Event::Mouse(mouse::Event::ButtonPressed(_)) => Some(Message::RefreshComboFocus),
                 Event::Window(window::Event::Focused) => Some(Message::WindowFocus(true)),
                 Event::Window(window::Event::Unfocused) => Some(Message::WindowFocus(false)),
@@ -489,19 +519,25 @@ impl App {
                 self.combo_focused = is_combo_id(id.as_ref());
                 Task::none()
             }
-            Message::ComboKey { key, modifiers } => {
+            Message::ComboKey {
+                key,
+                physical,
+                modifiers,
+            } => {
                 if self.recording {
-                    self.apply_captured_key(&key, modifiers, self.combo_focused);
+                    self.apply_captured_key(&key, physical, modifiers, self.combo_focused);
                     return Task::none();
                 }
                 query_focused_id().map(move |focused| Message::ComboKeyResolved {
                     key: key.clone(),
+                    physical,
                     modifiers,
                     focused,
                 })
             }
             Message::ComboKeyResolved {
                 key,
+                physical,
                 modifiers,
                 focused,
             } => {
@@ -526,8 +562,27 @@ impl App {
                     }
                     return Task::none();
                 }
+                if is_rename_profile_id(focused.as_ref()) {
+                    if matches!(key, Key::Named(Named::Escape)) {
+                        self.renaming_profile = None;
+                    }
+                    return Task::none();
+                }
                 self.combo_focused = is_combo_id(focused.as_ref());
-                self.apply_captured_key(&key, modifiers, self.combo_focused);
+                self.apply_captured_key(&key, physical, modifiers, self.combo_focused);
+                Task::none()
+            }
+            Message::UpdateChecked(tag) => {
+                self.update_tag = tag;
+                Task::none()
+            }
+            Message::OpenReleases => {
+                crate::update::open_releases_page();
+                self.update_tag = None;
+                Task::none()
+            }
+            Message::DismissUpdate => {
+                self.update_tag = None;
                 Task::none()
             }
             Message::HoldRepeat(enabled) => {
@@ -568,6 +623,15 @@ impl App {
                         key,
                         modifiers: vec![],
                     });
+                }
+                Task::none()
+            }
+            Message::ToggleModifier(modifier) => {
+                if let Some(action) = self
+                    .selected_action()
+                    .and_then(|action| action.toggle_key_modifier(modifier))
+                {
+                    self.apply_action(action);
                 }
                 Task::none()
             }
@@ -944,6 +1008,41 @@ impl App {
                 self.new_profile_name = None;
                 Task::none()
             }
+            Message::StartRenameProfile(id) => {
+                self.menu_open = false;
+                let current = self
+                    .profiles
+                    .iter()
+                    .find(|row| row.id == id)
+                    .map(|row| row.name.clone())
+                    .unwrap_or_default();
+                self.renaming_profile = Some((id, current));
+                text_input::focus(text_input::Id::new(RENAME_PROFILE_INPUT_ID))
+            }
+            Message::RenameProfileNameChanged(text) => {
+                if let Some((_, name)) = self.renaming_profile.as_mut() {
+                    *name = text;
+                }
+                Task::none()
+            }
+            Message::SubmitRenameProfile => {
+                // A blank name is a no-op, not an error: the box stays open
+                // so the user can type one, the same as creating a profile.
+                let Some((id, name)) = self.renaming_profile.as_ref() else {
+                    return Task::none();
+                };
+                let name = name.trim();
+                if name.is_empty() {
+                    return Task::none();
+                }
+                self.send(Method::RenameProfile, json!({ "id": id, "name": name }));
+                self.renaming_profile = None;
+                Task::none()
+            }
+            Message::CancelRenameProfile => {
+                self.renaming_profile = None;
+                Task::none()
+            }
             Message::DeleteProfile(id) => {
                 self.send(Method::DeleteProfile, json!({ "id": id }));
                 Task::none()
@@ -1159,10 +1258,11 @@ impl App {
     fn apply_captured_key(
         &mut self,
         key: &Key,
+        physical: Physical,
         modifiers: keyboard::Modifiers,
         combo_focused: bool,
     ) {
-        let token = map_key_token(key);
+        let token = map_key_token(key, physical);
         let mods = map_modifiers(modifiers);
         match capture_window_key(self.recording, combo_focused, token, mods) {
             KeyCapture::SubmitRecord { key, modifiers } => {
@@ -1207,7 +1307,10 @@ impl App {
             config_paths: Some(paths),
             ..Self::default()
         };
-        (app, Task::none())
+        // The release check is the only thing that must happen once at
+        // start-up rather than in answer to something the user did.
+        let check = Task::perform(crate::update::latest_release_tag(), Message::UpdateChecked);
+        (app, check)
     }
 
     fn write_saved_presets(&mut self) {
@@ -1383,6 +1486,10 @@ impl App {
                     self.active_profile_id = Some(id.to_string());
                     self.load_profile(id);
                 }
+                self.send(Method::ListProfiles, json!({}));
+                Task::none()
+            }
+            EventMethod::ProfilesChanged => {
                 self.send(Method::ListProfiles, json!({}));
                 Task::none()
             }
@@ -1723,7 +1830,40 @@ fn map_modifiers(modifiers: keyboard::Modifiers) -> Vec<Modifier> {
     out
 }
 
-fn map_key_token(key: &Key) -> Option<KeyToken> {
+/// The numpad keys carry no logical name of their own: the window reports
+/// numpad `1` as `Character("1")` and numpad Enter as `Named::Enter`, so only
+/// the physical key tells them apart from the main block. They are read first
+/// for that reason, and the logical key is read after, because a letter must
+/// follow the user's layout rather than its position.
+fn map_numpad_token(physical: Physical) -> Option<KeyToken> {
+    let Physical::Code(code) = physical else {
+        return None;
+    };
+    match code {
+        Code::Numpad0 => Some(KeyToken::NumPad0),
+        Code::Numpad1 => Some(KeyToken::NumPad1),
+        Code::Numpad2 => Some(KeyToken::NumPad2),
+        Code::Numpad3 => Some(KeyToken::NumPad3),
+        Code::Numpad4 => Some(KeyToken::NumPad4),
+        Code::Numpad5 => Some(KeyToken::NumPad5),
+        Code::Numpad6 => Some(KeyToken::NumPad6),
+        Code::Numpad7 => Some(KeyToken::NumPad7),
+        Code::Numpad8 => Some(KeyToken::NumPad8),
+        Code::Numpad9 => Some(KeyToken::NumPad9),
+        Code::NumpadEnter => Some(KeyToken::NumEnter),
+        Code::NumpadAdd => Some(KeyToken::NumPlus),
+        Code::NumpadSubtract => Some(KeyToken::NumMinus),
+        Code::NumpadDivide => Some(KeyToken::NumSlash),
+        Code::NumpadMultiply | Code::NumpadStar => Some(KeyToken::NumStar),
+        Code::NumpadDecimal => Some(KeyToken::NumDot),
+        _ => None,
+    }
+}
+
+fn map_key_token(key: &Key, physical: Physical) -> Option<KeyToken> {
+    if let Some(token) = map_numpad_token(physical) {
+        return Some(token);
+    }
     match key {
         Key::Character(c) => match c.to_ascii_lowercase().as_str() {
             "a" => Some(KeyToken::A),
@@ -1802,12 +1942,51 @@ fn map_key_token(key: &Key) -> Option<KeyToken> {
         Key::Named(Named::F10) => Some(KeyToken::F10),
         Key::Named(Named::F11) => Some(KeyToken::F11),
         Key::Named(Named::F12) => Some(KeyToken::F12),
-        Key::Named(Named::Shift)
-        | Key::Named(Named::Control)
-        | Key::Named(Named::Alt)
-        | Key::Named(Named::Super)
-        | Key::Named(Named::Meta) => None,
+        // The lock and volume keys reach the window as `Named` variants.
+        // Without these arms the recorder saw `None` and dropped the press,
+        // so Caps Lock could only be bound by editing the profile by hand.
+        Key::Named(Named::CapsLock) => Some(KeyToken::CapsLock),
+        Key::Named(Named::NumLock) => Some(KeyToken::NumLock),
+        Key::Named(Named::ScrollLock) => Some(KeyToken::ScrollLock),
+        Key::Named(Named::PrintScreen) => Some(KeyToken::PrintScreen),
+        Key::Named(Named::Pause) => Some(KeyToken::Pause),
+        Key::Named(Named::AudioVolumeUp) => Some(KeyToken::VolumeUp),
+        Key::Named(Named::AudioVolumeDown) => Some(KeyToken::VolumeDown),
+        Key::Named(Named::AudioVolumeMute) => Some(KeyToken::Mute),
+        // A modifier key pressed on its own. Without these arms the recorder
+        // saw `None` and dropped the press, so Left Ctrl and Left Alt could
+        // not be assigned at all. The logical key says which modifier it is
+        // but not which side, so the physical key picks the side.
+        Key::Named(Named::Shift) => {
+            Some(side_of(physical, KeyToken::RightShift, KeyToken::LeftShift))
+        }
+        Key::Named(Named::Control) => {
+            Some(side_of(physical, KeyToken::RightCtrl, KeyToken::LeftCtrl))
+        }
+        Key::Named(Named::Alt) => Some(side_of(physical, KeyToken::RightAlt, KeyToken::LeftAlt)),
+        // Winit names the Super key `Super` on some platforms and `Meta` on
+        // others, so both reach this arm.
+        Key::Named(Named::Super) | Key::Named(Named::Meta) => {
+            Some(side_of(physical, KeyToken::RightMeta, KeyToken::LeftMeta))
+        }
         _ => None,
+    }
+}
+
+/// Which side of the keyboard a modifier key press came from. A window that
+/// reports no physical key leaves the side unknown, and the left key is the
+/// one nearly every keyboard has, so it is the answer then.
+fn side_of(physical: Physical, right: KeyToken, left: KeyToken) -> KeyToken {
+    if matches!(
+        physical,
+        Physical::Code(Code::ShiftRight)
+            | Physical::Code(Code::ControlRight)
+            | Physical::Code(Code::AltRight)
+            | Physical::Code(Code::SuperRight)
+    ) {
+        right
+    } else {
+        left
     }
 }
 
@@ -1826,6 +2005,223 @@ mod tests {
             ever_present: true,
             ..App::default()
         }
+    }
+
+    #[test]
+    fn lock_and_volume_keys_are_captured_by_the_recorder() {
+        for (named, token) in [
+            (Named::CapsLock, KeyToken::CapsLock),
+            (Named::NumLock, KeyToken::NumLock),
+            (Named::ScrollLock, KeyToken::ScrollLock),
+            (Named::PrintScreen, KeyToken::PrintScreen),
+            (Named::Pause, KeyToken::Pause),
+            (Named::AudioVolumeUp, KeyToken::VolumeUp),
+            (Named::AudioVolumeDown, KeyToken::VolumeDown),
+            (Named::AudioVolumeMute, KeyToken::Mute),
+        ] {
+            assert_eq!(
+                map_key_token(&Key::Named(named), Physical::Code(Code::Fn)),
+                Some(token)
+            );
+        }
+    }
+
+    #[test]
+    fn numpad_keys_are_their_own_tokens_not_the_main_block_digits() {
+        for (code, key, token) in [
+            (Code::Numpad0, Key::Character("0".into()), KeyToken::NumPad0),
+            (Code::Numpad1, Key::Character("1".into()), KeyToken::NumPad1),
+            (Code::Numpad2, Key::Character("2".into()), KeyToken::NumPad2),
+            (Code::Numpad3, Key::Character("3".into()), KeyToken::NumPad3),
+            (Code::Numpad4, Key::Character("4".into()), KeyToken::NumPad4),
+            (Code::Numpad5, Key::Character("5".into()), KeyToken::NumPad5),
+            (Code::Numpad6, Key::Character("6".into()), KeyToken::NumPad6),
+            (Code::Numpad7, Key::Character("7".into()), KeyToken::NumPad7),
+            (Code::Numpad8, Key::Character("8".into()), KeyToken::NumPad8),
+            (Code::Numpad9, Key::Character("9".into()), KeyToken::NumPad9),
+            (
+                Code::NumpadEnter,
+                Key::Named(Named::Enter),
+                KeyToken::NumEnter,
+            ),
+            (
+                Code::NumpadAdd,
+                Key::Character("+".into()),
+                KeyToken::NumPlus,
+            ),
+            (
+                Code::NumpadSubtract,
+                Key::Character("-".into()),
+                KeyToken::NumMinus,
+            ),
+            (
+                Code::NumpadDivide,
+                Key::Character("/".into()),
+                KeyToken::NumSlash,
+            ),
+            (
+                Code::NumpadMultiply,
+                Key::Character("*".into()),
+                KeyToken::NumStar,
+            ),
+            (
+                Code::NumpadDecimal,
+                Key::Character(".".into()),
+                KeyToken::NumDot,
+            ),
+        ] {
+            assert_eq!(map_key_token(&key, Physical::Code(code)), Some(token));
+        }
+    }
+
+    #[test]
+    fn numpad_arrows_stay_numpad_keys_with_num_lock_off() {
+        // With Num Lock off the window names numpad 8 `ArrowUp`. The physical
+        // key is what the user pressed, so it wins.
+        assert_eq!(
+            map_key_token(&Key::Named(Named::ArrowUp), Physical::Code(Code::Numpad8)),
+            Some(KeyToken::NumPad8)
+        );
+        assert_eq!(
+            map_key_token(&Key::Named(Named::ArrowUp), Physical::Code(Code::ArrowUp)),
+            Some(KeyToken::Up)
+        );
+    }
+
+    #[test]
+    fn a_main_block_digit_is_not_a_numpad_key() {
+        assert_eq!(
+            map_key_token(&Key::Character("1".into()), Physical::Code(Code::Digit1)),
+            Some(KeyToken::Num1)
+        );
+    }
+
+    #[test]
+    fn recording_numpad_one_submits_the_num1_token() {
+        let (tx, mut rx) = mpsc::unbounded();
+        let mut app = running_app();
+        app.ipc_tx = Some(tx);
+        app.recording = true;
+        let _ = app.update(Message::ComboKey {
+            key: Key::Character("1".into()),
+            physical: Physical::Code(Code::Numpad1),
+            modifiers: keyboard::Modifiers::default(),
+        });
+        let outgoing = rx.try_recv().unwrap();
+        assert_eq!(outgoing.method, Method::SubmitRecord);
+        assert_eq!(outgoing.params["key"], "num1");
+        assert!(!app.recording);
+    }
+
+    #[test]
+    fn recording_caps_lock_submits_the_capslock_token() {
+        let (tx, mut rx) = mpsc::unbounded();
+        let mut app = running_app();
+        app.ipc_tx = Some(tx);
+        app.recording = true;
+        let _ = app.update(Message::ComboKey {
+            key: Key::Named(Named::CapsLock),
+            physical: Physical::Code(Code::CapsLock),
+            modifiers: keyboard::Modifiers::default(),
+        });
+        let outgoing = rx.try_recv().unwrap();
+        assert_eq!(outgoing.method, Method::SubmitRecord);
+        assert_eq!(outgoing.params["key"], "capslock");
+        assert!(!app.recording);
+    }
+
+    #[test]
+    fn a_modifier_key_maps_to_the_side_the_physical_key_names() {
+        for (named, code, token) in [
+            (Named::Shift, Code::ShiftLeft, KeyToken::LeftShift),
+            (Named::Shift, Code::ShiftRight, KeyToken::RightShift),
+            (Named::Control, Code::ControlLeft, KeyToken::LeftCtrl),
+            (Named::Control, Code::ControlRight, KeyToken::RightCtrl),
+            (Named::Alt, Code::AltLeft, KeyToken::LeftAlt),
+            (Named::Alt, Code::AltRight, KeyToken::RightAlt),
+            (Named::Super, Code::SuperLeft, KeyToken::LeftMeta),
+            (Named::Super, Code::SuperRight, KeyToken::RightMeta),
+            (Named::Meta, Code::SuperLeft, KeyToken::LeftMeta),
+            (Named::Meta, Code::SuperRight, KeyToken::RightMeta),
+        ] {
+            assert_eq!(
+                map_key_token(&Key::Named(named), Physical::Code(code)),
+                Some(token),
+                "{named:?} on {code:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_modifier_key_with_no_physical_key_falls_back_to_the_left_one() {
+        for (named, token) in [
+            (Named::Shift, KeyToken::LeftShift),
+            (Named::Control, KeyToken::LeftCtrl),
+            (Named::Alt, KeyToken::LeftAlt),
+            (Named::Super, KeyToken::LeftMeta),
+        ] {
+            assert_eq!(
+                map_key_token(
+                    &Key::Named(named),
+                    Physical::Unidentified(iced::keyboard::key::NativeCode::Unidentified)
+                ),
+                Some(token),
+                "{named:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn recording_left_ctrl_on_its_own_submits_the_bare_leftctrl_token() {
+        let (tx, mut rx) = mpsc::unbounded();
+        let mut app = running_app();
+        app.ipc_tx = Some(tx);
+        app.recording = true;
+        // The press arrives with Ctrl already held, because the key being
+        // pressed is Ctrl. The binding must still be the bare key.
+        let _ = app.update(Message::ComboKey {
+            key: Key::Named(Named::Control),
+            physical: Physical::Code(Code::ControlLeft),
+            modifiers: keyboard::Modifiers::CTRL,
+        });
+        let outgoing = rx.try_recv().unwrap();
+        assert_eq!(outgoing.method, Method::SubmitRecord);
+        assert_eq!(outgoing.params["key"], "leftctrl");
+        assert_eq!(outgoing.params["modifiers"], json!([]));
+        assert!(!app.recording);
+    }
+
+    #[test]
+    fn recording_right_alt_on_its_own_submits_the_bare_rightalt_token() {
+        let (tx, mut rx) = mpsc::unbounded();
+        let mut app = running_app();
+        app.ipc_tx = Some(tx);
+        app.recording = true;
+        let _ = app.update(Message::ComboKey {
+            key: Key::Named(Named::Alt),
+            physical: Physical::Code(Code::AltRight),
+            modifiers: keyboard::Modifiers::ALT,
+        });
+        let outgoing = rx.try_recv().unwrap();
+        assert_eq!(outgoing.method, Method::SubmitRecord);
+        assert_eq!(outgoing.params["key"], "rightalt");
+        assert_eq!(outgoing.params["modifiers"], json!([]));
+    }
+
+    #[test]
+    fn recording_a_combo_still_keeps_its_modifier() {
+        let (tx, mut rx) = mpsc::unbounded();
+        let mut app = running_app();
+        app.ipc_tx = Some(tx);
+        app.recording = true;
+        let _ = app.update(Message::ComboKey {
+            key: Key::Character("c".into()),
+            physical: Physical::Code(Code::KeyC),
+            modifiers: keyboard::Modifiers::CTRL,
+        });
+        let outgoing = rx.try_recv().unwrap();
+        assert_eq!(outgoing.params["key"], "c");
+        assert_eq!(outgoing.params["modifiers"], json!(["ctrl"]));
     }
 
     #[test]
@@ -1935,6 +2331,72 @@ mod tests {
             error: None,
         });
         assert_eq!(app.banner(), Some(Banner::NoDevice));
+    }
+
+    fn profile_row(id: &str, name: &str) -> ProfileRow {
+        ProfileRow {
+            id: id.into(),
+            name: name.into(),
+            is_active: false,
+            can_revert: true,
+            can_delete: false,
+            color: None,
+        }
+    }
+
+    /// The other half of issue #4: a profile can be given a name of the
+    /// user's own, shipped ones included.
+    #[test]
+    fn renaming_a_profile_sends_the_trimmed_name_and_closes_the_box() {
+        let (tx, mut rx) = mpsc::unbounded();
+        let mut app = running_app();
+        app.ipc_tx = Some(tx);
+        app.profiles = vec![profile_row("dota-2", "Dota 2")];
+
+        let _ = app.update(Message::StartRenameProfile("dota-2".into()));
+        assert_eq!(
+            app.renaming_profile,
+            Some(("dota-2".into(), "Dota 2".into())),
+            "the box opens with the name it has now"
+        );
+
+        let _ = app.update(Message::RenameProfileNameChanged("  Dota, my way  ".into()));
+        let _ = app.update(Message::SubmitRenameProfile);
+        let outgoing = rx.try_recv().unwrap();
+        assert_eq!(outgoing.method, Method::RenameProfile);
+        assert_eq!(outgoing.params["id"], "dota-2");
+        assert_eq!(outgoing.params["name"], "Dota, my way");
+        assert_eq!(app.renaming_profile, None, "the box closes once it is sent");
+    }
+
+    #[test]
+    fn a_blank_rename_sends_nothing_and_leaves_the_box_open() {
+        let (tx, mut rx) = mpsc::unbounded();
+        let mut app = running_app();
+        app.ipc_tx = Some(tx);
+        app.profiles = vec![profile_row("dota-2", "Dota 2")];
+
+        let _ = app.update(Message::StartRenameProfile("dota-2".into()));
+        let _ = app.update(Message::RenameProfileNameChanged("   ".into()));
+        let _ = app.update(Message::SubmitRenameProfile);
+        assert!(rx.try_recv().is_err(), "a blank name sends nothing");
+        assert!(app.renaming_profile.is_some(), "the box stays open");
+
+        let _ = app.update(Message::CancelRenameProfile);
+        assert_eq!(app.renaming_profile, None);
+    }
+
+    #[test]
+    fn a_profiles_changed_event_reads_the_list_again() {
+        let (tx, mut rx) = mpsc::unbounded();
+        let mut app = running_app();
+        app.ipc_tx = Some(tx);
+        let _ = app.update(Message::IpcEvent {
+            method: EventMethod::ProfilesChanged,
+            params: json!({}),
+        });
+        let outgoing = rx.try_recv().unwrap();
+        assert_eq!(outgoing.method, Method::ListProfiles);
     }
 
     #[test]
@@ -2441,6 +2903,7 @@ mod tests {
         let _ = app.update(Message::StartNewProfile);
         let _ = app.update(Message::ComboKeyResolved {
             key: Key::Named(Named::Escape),
+            physical: Physical::Code(Code::Escape),
             modifiers: keyboard::Modifiers::default(),
             focused: Some(new_profile_widget_id()),
         });
@@ -2458,6 +2921,7 @@ mod tests {
         let _ = app.update(Message::StartNewProfile);
         let _ = app.update(Message::ComboKeyResolved {
             key: Key::Character("q".into()),
+            physical: Physical::Code(Code::KeyQ),
             modifiers: keyboard::Modifiers::default(),
             focused: Some(new_profile_widget_id()),
         });
@@ -2554,7 +3018,7 @@ mod tests {
         });
         assert_eq!(app.profiles.len(), 2);
         for row in &app.profiles {
-            let expected = read_profile(&row.id).and_then(|profile| profile.lighting.color);
+            let expected = read_profile(&row.id).and_then(|profile| profile.lighting.main_color());
             assert_eq!(row.color, expected, "row {} cached a stale colour", row.id);
         }
     }
@@ -2727,6 +3191,51 @@ mod tests {
             .map(ToString::to_string)
             .collect();
         assert_eq!(names, vec!["Default", "Dota 2"]);
+    }
+
+    #[test]
+    fn a_combo_toggle_adds_a_right_hand_modifier_and_keeps_the_key() {
+        // The case colincci reported: recording Right Ctrl + H lost the
+        // side, because the window reports only that Ctrl is held. Clicking
+        // the toggle says which side, and the key stays put.
+        let (tx, mut rx) = mpsc::unbounded();
+        let mut app = app_with_profiles();
+        app.ipc_tx = Some(tx);
+        app.selected_key = Some(KeyId::Kp01);
+        app.bindings.insert(
+            KeyId::Kp01,
+            Action::Key {
+                key: KeyToken::H,
+                modifiers: vec![],
+            },
+        );
+
+        let _ = app.update(Message::ToggleModifier(Modifier::CtrlR));
+        let outgoing = rx.try_recv().unwrap();
+        assert_eq!(outgoing.method, Method::SetBinding);
+        assert_eq!(
+            outgoing.params["action"],
+            json!({ "type": "key", "key": "h", "modifiers": ["ctrl_r"] })
+        );
+
+        // Clicking it again takes it off.
+        let _ = app.update(Message::ToggleModifier(Modifier::CtrlR));
+        let outgoing = rx.try_recv().unwrap();
+        assert_eq!(
+            outgoing.params["action"],
+            json!({ "type": "key", "key": "h", "modifiers": [] })
+        );
+    }
+
+    #[test]
+    fn a_combo_toggle_does_nothing_to_a_binding_that_is_not_a_key() {
+        let (tx, mut rx) = mpsc::unbounded();
+        let mut app = app_with_profiles();
+        app.ipc_tx = Some(tx);
+        app.selected_key = Some(KeyId::Kp01);
+        app.bindings.insert(KeyId::Kp01, Action::NextProfile);
+        let _ = app.update(Message::ToggleModifier(Modifier::Ctrl));
+        assert!(rx.try_recv().is_err(), "nothing may be sent");
     }
 
     #[test]

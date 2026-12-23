@@ -4,6 +4,7 @@ pub mod keypad;
 pub mod keys;
 pub mod light_pad;
 pub mod theme;
+pub mod update;
 pub mod view;
 
 use crate::app::App;

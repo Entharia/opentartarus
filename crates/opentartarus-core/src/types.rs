@@ -30,8 +30,13 @@ impl DeviceModel {
     /// Whether this model physically has `key`.
     pub fn has_key(self, key: KeyId) -> bool {
         match self {
-            Self::V2 => !key.is_analog() && !key.is_v2_pro_only(),
-            Self::Pro => !key.is_thumb() && !key.is_v2_pro_only(),
+            // The V2's thumb pad and the Pro's stick both send four plain
+            // directions and no diagonals.
+            Self::V2 | Self::Pro => {
+                !key.is_analog()
+                    && !key.is_v2_pro_only()
+                    && (!key.is_thumb() || key.is_cardinal_thumb())
+            }
             Self::V2Pro => {
                 !key.is_thumb()
                     && !matches!(
@@ -141,7 +146,8 @@ pub enum KeyId {
 }
 
 impl KeyId {
-    /// Every physical key, in declaration order.
+    /// Every physical key: the V2 and Pro keys in declaration order, then the
+    /// V2 Pro's own keys.
     /// 20 grid keys + 3 wheel + mode + 8 thumb directions + 4 analog = 36,
     /// plus the V2 Pro's 7 extra keys, stick click and Hypershift = 45.
     /// Used by exhaustive tests and by the keypad widget's geometry check.
@@ -218,6 +224,16 @@ impl KeyId {
         matches!(
             self,
             Self::AnalogUp | Self::AnalogDown | Self::AnalogLeft | Self::AnalogRight
+        )
+    }
+
+    /// The four directions the Tartarus V2's thumb pad and the Tartarus
+    /// Pro's stick send on their own. The diagonals never fire on either:
+    /// a corner push holds two of these at once.
+    pub fn is_cardinal_thumb(self) -> bool {
+        matches!(
+            self,
+            Self::ThumbN | Self::ThumbE | Self::ThumbS | Self::ThumbW
         )
     }
 
@@ -362,12 +378,150 @@ pub enum KeyToken {
     VolumeDown,
     Mute,
     /// The modifier keys as keys in their own right: held for sprint,
-    /// crouch or walk in most games. Serialised as `leftshift`, `leftctrl`
-    /// and `leftalt`.
+    /// crouch or walk in most games, and told apart left from right because
+    /// many games bind the two sides to different actions. Serialised as
+    /// `leftshift`, `leftctrl`, `leftalt`, `leftmeta`, `rightshift`,
+    /// `rightctrl`, `rightalt` and `rightmeta`.
     LeftShift,
     LeftCtrl,
     LeftAlt,
+    LeftMeta,
+    RightShift,
+    RightCtrl,
+    RightAlt,
+    RightMeta,
 }
+
+impl KeyToken {
+    /// The modifier this key is, when it is one of the eight modifier keys.
+    /// A press of such a key arrives with its own modifier already held, so
+    /// the recorder reads this to drop that modifier and keep the bare key.
+    pub fn as_modifier(self) -> Option<Modifier> {
+        match self {
+            Self::LeftShift => Some(Modifier::Shift),
+            Self::LeftCtrl => Some(Modifier::Ctrl),
+            Self::LeftAlt => Some(Modifier::Alt),
+            Self::LeftMeta => Some(Modifier::Super),
+            Self::RightShift => Some(Modifier::ShiftR),
+            Self::RightCtrl => Some(Modifier::CtrlR),
+            Self::RightAlt => Some(Modifier::AltR),
+            Self::RightMeta => Some(Modifier::SuperR),
+            _ => None,
+        }
+    }
+}
+
+/// Every key the remapper can send, in the order the enum declares them.
+/// The daemon registers each one on its virtual keyboard and the keycap
+/// labels name each one, so both read this single list.
+pub const ALL_KEY_TOKENS: &[KeyToken] = &[
+    KeyToken::A,
+    KeyToken::B,
+    KeyToken::C,
+    KeyToken::D,
+    KeyToken::E,
+    KeyToken::F,
+    KeyToken::G,
+    KeyToken::H,
+    KeyToken::I,
+    KeyToken::J,
+    KeyToken::K,
+    KeyToken::L,
+    KeyToken::M,
+    KeyToken::N,
+    KeyToken::O,
+    KeyToken::P,
+    KeyToken::Q,
+    KeyToken::R,
+    KeyToken::S,
+    KeyToken::T,
+    KeyToken::U,
+    KeyToken::V,
+    KeyToken::W,
+    KeyToken::X,
+    KeyToken::Y,
+    KeyToken::Z,
+    KeyToken::Num0,
+    KeyToken::Num1,
+    KeyToken::Num2,
+    KeyToken::Num3,
+    KeyToken::Num4,
+    KeyToken::Num5,
+    KeyToken::Num6,
+    KeyToken::Num7,
+    KeyToken::Num8,
+    KeyToken::Num9,
+    KeyToken::F1,
+    KeyToken::F2,
+    KeyToken::F3,
+    KeyToken::F4,
+    KeyToken::F5,
+    KeyToken::F6,
+    KeyToken::F7,
+    KeyToken::F8,
+    KeyToken::F9,
+    KeyToken::F10,
+    KeyToken::F11,
+    KeyToken::F12,
+    KeyToken::Escape,
+    KeyToken::Tab,
+    KeyToken::Backspace,
+    KeyToken::Enter,
+    KeyToken::Space,
+    KeyToken::Insert,
+    KeyToken::Delete,
+    KeyToken::Home,
+    KeyToken::End,
+    KeyToken::PageUp,
+    KeyToken::PageDown,
+    KeyToken::Up,
+    KeyToken::Down,
+    KeyToken::Left,
+    KeyToken::Right,
+    KeyToken::Minus,
+    KeyToken::Equal,
+    KeyToken::LeftBrace,
+    KeyToken::RightBracket,
+    KeyToken::Backslash,
+    KeyToken::Semicolon,
+    KeyToken::Apostrophe,
+    KeyToken::Grave,
+    KeyToken::Comma,
+    KeyToken::Dot,
+    KeyToken::Slash,
+    KeyToken::NumPad0,
+    KeyToken::NumPad1,
+    KeyToken::NumPad2,
+    KeyToken::NumPad3,
+    KeyToken::NumPad4,
+    KeyToken::NumPad5,
+    KeyToken::NumPad6,
+    KeyToken::NumPad7,
+    KeyToken::NumPad8,
+    KeyToken::NumPad9,
+    KeyToken::NumEnter,
+    KeyToken::NumPlus,
+    KeyToken::NumMinus,
+    KeyToken::NumSlash,
+    KeyToken::NumStar,
+    KeyToken::NumDot,
+    KeyToken::PrintScreen,
+    KeyToken::ScrollLock,
+    KeyToken::Pause,
+    KeyToken::CapsLock,
+    KeyToken::NumLock,
+    KeyToken::VolumeUp,
+    KeyToken::VolumeDown,
+    KeyToken::Mute,
+    KeyToken::LeftShift,
+    KeyToken::LeftCtrl,
+    KeyToken::LeftAlt,
+    KeyToken::LeftMeta,
+    KeyToken::RightShift,
+    KeyToken::RightCtrl,
+    KeyToken::RightAlt,
+    KeyToken::RightMeta,
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -380,6 +534,34 @@ pub enum Modifier {
     ShiftR,
     AltR,
     SuperR,
+}
+
+impl Modifier {
+    /// Every modifier, left hand first, then right. The daemon registers
+    /// each one on its virtual keyboard and the panel offers each one as a
+    /// toggle, so both read this single list.
+    pub const ALL: [Modifier; 8] = [
+        Modifier::Ctrl,
+        Modifier::Alt,
+        Modifier::Shift,
+        Modifier::Super,
+        Modifier::CtrlR,
+        Modifier::AltR,
+        Modifier::ShiftR,
+        Modifier::SuperR,
+    ];
+
+    /// Which of the four modifiers this is, with the side dropped. A window
+    /// reports only that Ctrl is held, never which Ctrl, so comparing by this
+    /// tells the two sides of one modifier apart from a different modifier.
+    pub fn kind(self) -> Modifier {
+        match self {
+            Self::Ctrl | Self::CtrlR => Self::Ctrl,
+            Self::Shift | Self::ShiftR => Self::Shift,
+            Self::Alt | Self::AltR => Self::Alt,
+            Self::Super | Self::SuperR => Self::Super,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -465,6 +647,52 @@ pub enum Action {
     },
     /// Steps to the next profile in list order, wrapping at the end.
     NextProfile,
+}
+
+impl Action {
+    /// The modifiers this binding holds down with its key, seen through a
+    /// hold-repeat wrapper. `None` when the binding is not a key.
+    pub fn key_modifiers(&self) -> Option<&[Modifier]> {
+        match self {
+            Self::Key { modifiers, .. } => Some(modifiers),
+            Self::HoldRepeat { inner, .. } => inner.key_modifiers(),
+            _ => None,
+        }
+    }
+
+    /// A copy of this binding holding `modifiers` instead of its own, with
+    /// any hold-repeat wrapper kept. `None` when the binding is not a key.
+    pub fn with_key_modifiers(&self, modifiers: Vec<Modifier>) -> Option<Action> {
+        match self {
+            Self::Key { key, .. } => Some(Self::Key {
+                key: *key,
+                modifiers,
+            }),
+            Self::HoldRepeat { inner, rate_ms } => Some(Self::HoldRepeat {
+                inner: Box::new(inner.with_key_modifiers(modifiers)?),
+                rate_ms: *rate_ms,
+            }),
+            _ => None,
+        }
+    }
+
+    /// This binding with `modifier` added if it was absent, or taken away if
+    /// it was held. `None` when the binding is not a key.
+    pub fn toggle_key_modifier(&self, modifier: Modifier) -> Option<Action> {
+        let held = self.key_modifiers()?;
+        let mut next: Vec<Modifier> = Modifier::ALL
+            .into_iter()
+            .filter(|candidate| {
+                if *candidate == modifier {
+                    !held.contains(candidate)
+                } else {
+                    held.contains(candidate)
+                }
+            })
+            .collect();
+        next.dedup();
+        self.with_key_modifiers(next)
+    }
 }
 
 /// A profile change a key asked for. The remap engine records it and the
@@ -694,6 +922,101 @@ impl From<ProfileDe> for Profile {
             setup_note: raw.setup_note,
             shipped_revision: raw.shipped_revision,
             unknown_key_ids,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(modifiers: Vec<Modifier>) -> Action {
+        Action::Key {
+            key: KeyToken::H,
+            modifiers,
+        }
+    }
+
+    #[test]
+    fn every_modifier_is_listed_once_and_left_hand_first() {
+        assert_eq!(Modifier::ALL.len(), 8);
+        let mut seen = Modifier::ALL.to_vec();
+        let total = seen.len();
+        seen.sort_by_key(|m| format!("{m:?}"));
+        seen.dedup();
+        assert_eq!(seen.len(), total, "a modifier is listed twice");
+        let (left, right) = Modifier::ALL.split_at(4);
+        assert!(left.iter().all(|m| m.kind() == *m), "left hand first");
+        assert!(right.iter().all(|m| m.kind() != *m), "right hand second");
+    }
+
+    #[test]
+    fn toggling_a_modifier_keeps_the_key() {
+        let on = key(vec![]).toggle_key_modifier(Modifier::CtrlR).unwrap();
+        assert_eq!(on, key(vec![Modifier::CtrlR]));
+        let off = on.toggle_key_modifier(Modifier::CtrlR).unwrap();
+        assert_eq!(off, key(vec![]));
+    }
+
+    #[test]
+    fn the_two_sides_of_one_modifier_are_held_apart() {
+        let both = key(vec![])
+            .toggle_key_modifier(Modifier::Ctrl)
+            .unwrap()
+            .toggle_key_modifier(Modifier::CtrlR)
+            .unwrap();
+        assert_eq!(
+            both.key_modifiers(),
+            Some([Modifier::Ctrl, Modifier::CtrlR].as_slice())
+        );
+    }
+
+    #[test]
+    fn held_modifiers_come_back_in_one_fixed_order() {
+        let mut action = key(vec![]);
+        for modifier in [Modifier::SuperR, Modifier::Alt, Modifier::ShiftR] {
+            action = action.toggle_key_modifier(modifier).unwrap();
+        }
+        assert_eq!(
+            action.key_modifiers(),
+            Some([Modifier::Alt, Modifier::ShiftR, Modifier::SuperR].as_slice()),
+            "the list follows Modifier::ALL, not the click order"
+        );
+    }
+
+    #[test]
+    fn a_hold_repeat_keeps_its_wrapper_when_a_modifier_is_toggled() {
+        let wrapped = Action::HoldRepeat {
+            inner: Box::new(key(vec![])),
+            rate_ms: 40,
+        };
+        let on = wrapped.toggle_key_modifier(Modifier::AltR).unwrap();
+        match on {
+            Action::HoldRepeat { inner, rate_ms } => {
+                assert_eq!(rate_ms, 40);
+                assert_eq!(*inner, key(vec![Modifier::AltR]));
+            }
+            other => panic!("the wrapper was lost: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_binding_that_is_not_a_key_holds_no_modifier() {
+        for action in [
+            Action::Mouse {
+                target: MouseTarget::Button {
+                    button: MouseButton::Left,
+                },
+            },
+            Action::Macro { steps: Vec::new() },
+            Action::NextProfile,
+        ] {
+            assert_eq!(action.key_modifiers(), None, "{action:?}");
+            assert_eq!(
+                action.toggle_key_modifier(Modifier::Ctrl),
+                None,
+                "{action:?}"
+            );
         }
     }
 }

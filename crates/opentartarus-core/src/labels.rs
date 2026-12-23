@@ -87,8 +87,11 @@ const POSITION_THUMBSTICK: &str = "thumbstick";
 const POSITION_THUMB_PAD: &str = "thumb pad";
 const POSITION_ANALOG: &str = "analog stick";
 const POSITION_WHEEL: &str = "wheel";
-const POSITION_WHEEL_COLUMN: &str = "wheel column";
 const POSITION_HYPERSHIFT: &str = "hold for the Hypershift layer";
+/// The mode button sits above the thumb pad on the V2, and above the stick
+/// on the Pro, which is where the pad layout draws it.
+const POSITION_ABOVE_THUMB_PAD: &str = "above the thumb pad";
+const POSITION_ABOVE_THUMBSTICK: &str = "above the thumbstick";
 
 /// Keycap labels for the profile-switch actions. Short, because a cap is
 /// narrow; the inspector spells out which profile.
@@ -158,6 +161,11 @@ pub fn key_display_name_for(model: Option<DeviceModel>, id: KeyId) -> String {
             return String::from(name);
         }
     }
+    if model == Some(DeviceModel::Pro) {
+        if let Some(name) = pro_stick_name(id) {
+            return String::from(name);
+        }
+    }
     key_display_name(id)
 }
 
@@ -171,6 +179,14 @@ pub fn key_position_text_for(model: Option<DeviceModel>, id: KeyId) -> String {
             return String::from(POSITION_THUMBSTICK);
         }
     }
+    if model == Some(DeviceModel::Pro) {
+        if id.is_cardinal_thumb() {
+            return String::from(POSITION_THUMBSTICK);
+        }
+        if id == KeyId::Mode {
+            return String::from(POSITION_ABOVE_THUMBSTICK);
+        }
+    }
     key_position_text(id)
 }
 
@@ -181,6 +197,16 @@ fn v2_pro_stick_name(id: KeyId) -> Option<&'static str> {
         KeyId::AnalogLeft => Some("Stick left"),
         KeyId::AnalogRight => Some("Stick right"),
         KeyId::StickClick => Some("Stick click"),
+        _ => None,
+    }
+}
+
+fn pro_stick_name(id: KeyId) -> Option<&'static str> {
+    match id {
+        KeyId::ThumbN => Some("Stick up"),
+        KeyId::ThumbS => Some("Stick down"),
+        KeyId::ThumbW => Some("Stick left"),
+        KeyId::ThumbE => Some("Stick right"),
         _ => None,
     }
 }
@@ -201,7 +227,7 @@ pub fn key_position_text(id: KeyId) -> String {
     }
     match id {
         KeyId::WheelUp | KeyId::WheelDown | KeyId::WheelClick => String::from(POSITION_WHEEL),
-        KeyId::Mode => String::from(POSITION_WHEEL_COLUMN),
+        KeyId::Mode => String::from(POSITION_ABOVE_THUMB_PAD),
         KeyId::AnalogUp | KeyId::AnalogDown | KeyId::AnalogLeft | KeyId::AnalogRight => {
             String::from(POSITION_ANALOG)
         }
@@ -298,11 +324,76 @@ fn token_label(key: KeyToken) -> String {
         KeyToken::Num7 => String::from("7"),
         KeyToken::Num8 => String::from("8"),
         KeyToken::Num9 => String::from("9"),
+        KeyToken::F1 => String::from("F1"),
+        KeyToken::F2 => String::from("F2"),
+        KeyToken::F3 => String::from("F3"),
+        KeyToken::F4 => String::from("F4"),
+        KeyToken::F5 => String::from("F5"),
+        KeyToken::F6 => String::from("F6"),
+        KeyToken::F7 => String::from("F7"),
+        KeyToken::F8 => String::from("F8"),
+        KeyToken::F9 => String::from("F9"),
+        KeyToken::F10 => String::from("F10"),
+        KeyToken::F11 => String::from("F11"),
+        KeyToken::F12 => String::from("F12"),
+        KeyToken::Escape => String::from("Esc"),
+        KeyToken::Tab => String::from("Tab"),
+        KeyToken::Backspace => String::from("Bksp"),
+        KeyToken::Enter => String::from("Enter"),
+        KeyToken::Space => String::from("Space"),
+        KeyToken::Insert => String::from("Ins"),
+        KeyToken::Delete => String::from("Del"),
+        KeyToken::Home => String::from("Home"),
+        KeyToken::End => String::from("End"),
+        KeyToken::PageUp => String::from("PgUp"),
+        KeyToken::PageDown => String::from("PgDn"),
+        KeyToken::Up => String::from("Up"),
+        KeyToken::Down => String::from("Down"),
+        KeyToken::Left => String::from("Left"),
+        KeyToken::Right => String::from("Right"),
+        KeyToken::Minus => String::from("-"),
+        KeyToken::Equal => String::from("="),
+        KeyToken::LeftBrace => String::from("["),
+        KeyToken::RightBracket => String::from("]"),
+        KeyToken::Backslash => String::from("\\"),
+        KeyToken::Semicolon => String::from(";"),
+        KeyToken::Apostrophe => String::from("'"),
+        KeyToken::Grave => String::from("`"),
+        KeyToken::Comma => String::from(","),
+        KeyToken::Dot => String::from("."),
+        KeyToken::Slash => String::from("/"),
         KeyToken::CapsLock => String::from("Caps"),
+        KeyToken::NumLock => String::from("NumLk"),
+        KeyToken::ScrollLock => String::from("ScrLk"),
+        KeyToken::PrintScreen => String::from("PrtSc"),
+        KeyToken::Pause => String::from("Pause"),
+        KeyToken::VolumeUp => String::from("Vol+"),
+        KeyToken::VolumeDown => String::from("Vol-"),
+        KeyToken::Mute => String::from("Mute"),
+        KeyToken::NumPad0 => String::from("Num0"),
+        KeyToken::NumPad1 => String::from("Num1"),
+        KeyToken::NumPad2 => String::from("Num2"),
+        KeyToken::NumPad3 => String::from("Num3"),
+        KeyToken::NumPad4 => String::from("Num4"),
+        KeyToken::NumPad5 => String::from("Num5"),
+        KeyToken::NumPad6 => String::from("Num6"),
+        KeyToken::NumPad7 => String::from("Num7"),
+        KeyToken::NumPad8 => String::from("Num8"),
+        KeyToken::NumPad9 => String::from("Num9"),
+        KeyToken::NumEnter => String::from("NumEnt"),
+        KeyToken::NumPlus => String::from("Num+"),
+        KeyToken::NumMinus => String::from("Num-"),
+        KeyToken::NumSlash => String::from("Num/"),
+        KeyToken::NumStar => String::from("Num*"),
+        KeyToken::NumDot => String::from("Num."),
         KeyToken::LeftShift => String::from("Shift"),
         KeyToken::LeftCtrl => String::from("Ctrl"),
         KeyToken::LeftAlt => String::from("Alt"),
-        other => format!("{other:?}"),
+        KeyToken::LeftMeta => String::from("Super"),
+        KeyToken::RightShift => String::from("ShiftR"),
+        KeyToken::RightCtrl => String::from("CtrlR"),
+        KeyToken::RightAlt => String::from("AltR"),
+        KeyToken::RightMeta => String::from("SuperR"),
     }
 }
 
@@ -337,7 +428,8 @@ mod tests {
     use super::*;
     use crate::pack::SHIPPED_IDS;
     use crate::types::{
-        Action, Edge, KeyToken, MacroKind, MacroStep, Modifier, MouseButton, MouseTarget, ScrollDir,
+        Action, Edge, KeyToken, MacroKind, MacroStep, Modifier, MouseButton, MouseTarget,
+        ScrollDir, ALL_KEY_TOKENS,
     };
 
     #[test]
@@ -395,6 +487,114 @@ mod tests {
             (KeyToken::LeftShift, "Shift"),
             (KeyToken::LeftCtrl, "Ctrl"),
             (KeyToken::LeftAlt, "Alt"),
+            (KeyToken::LeftMeta, "Super"),
+            (KeyToken::RightShift, "ShiftR"),
+            (KeyToken::RightCtrl, "CtrlR"),
+            (KeyToken::RightAlt, "AltR"),
+            (KeyToken::RightMeta, "SuperR"),
+        ] {
+            assert_eq!(
+                bind_label(Some(&Action::Key {
+                    key: token,
+                    modifiers: vec![]
+                })),
+                label
+            );
+        }
+    }
+
+    #[test]
+    fn every_modifier_key_has_a_label_and_the_sides_read_apart() {
+        let mut labels = Vec::new();
+        for token in ALL_KEY_TOKENS {
+            if token.as_modifier().is_none() {
+                continue;
+            }
+            let label = bind_label(Some(&Action::Key {
+                key: *token,
+                modifiers: vec![],
+            }));
+            assert!(!label.is_empty(), "{token:?} has no label");
+            labels.push(label);
+        }
+        assert_eq!(labels.len(), 8, "all eight modifier keys must be labelled");
+        let total = labels.len();
+        labels.sort();
+        labels.dedup();
+        assert_eq!(labels.len(), total, "left and right must read apart");
+    }
+
+    #[test]
+    fn numpad_keys_read_apart_from_the_main_block() {
+        for (token, label) in [
+            (KeyToken::NumPad1, "Num1"),
+            (KeyToken::NumPad0, "Num0"),
+            (KeyToken::NumEnter, "NumEnt"),
+            (KeyToken::NumPlus, "Num+"),
+            (KeyToken::NumMinus, "Num-"),
+            (KeyToken::NumSlash, "Num/"),
+            (KeyToken::NumStar, "Num*"),
+            (KeyToken::NumDot, "Num."),
+        ] {
+            assert_eq!(
+                bind_label(Some(&Action::Key {
+                    key: token,
+                    modifiers: vec![]
+                })),
+                label
+            );
+        }
+        assert_ne!(
+            bind_label(Some(&Action::Key {
+                key: KeyToken::NumPad1,
+                modifiers: vec![]
+            })),
+            bind_label(Some(&Action::Key {
+                key: KeyToken::Num1,
+                modifiers: vec![]
+            })),
+        );
+    }
+
+    #[test]
+    fn every_key_has_a_short_label_of_its_own() {
+        const KEYCAP_LABEL_MAX_CHARS: usize = 6;
+        let mut seen = Vec::new();
+        for token in ALL_KEY_TOKENS {
+            let label = bind_label(Some(&Action::Key {
+                key: *token,
+                modifiers: vec![],
+            }));
+            let name = format!("{token:?}");
+            // `token_label` has no catch-all arm, so the compiler already
+            // forces a label per key. What it cannot check is that the label
+            // fits a keycap and names one key only.
+            assert!(!label.is_empty(), "{name} has no label");
+            assert!(
+                label.chars().count() <= KEYCAP_LABEL_MAX_CHARS,
+                "{name} reads as {label:?}, too wide for a keycap"
+            );
+            seen.push((label, name));
+        }
+        // A bare modifier shares its label with the modifier of the same
+        // name, which is what the chips are meant to read like. No two keys
+        // may share one.
+        let mut labels: Vec<&str> = seen.iter().map(|(label, _)| label.as_str()).collect();
+        labels.sort_unstable();
+        labels.dedup();
+        assert_eq!(labels.len(), seen.len(), "two keys read the same");
+    }
+
+    #[test]
+    fn lock_and_volume_keys_fit_a_keycap() {
+        for (token, label) in [
+            (KeyToken::NumLock, "NumLk"),
+            (KeyToken::ScrollLock, "ScrLk"),
+            (KeyToken::PrintScreen, "PrtSc"),
+            (KeyToken::Pause, "Pause"),
+            (KeyToken::VolumeUp, "Vol+"),
+            (KeyToken::VolumeDown, "Vol-"),
+            (KeyToken::Mute, "Mute"),
         ] {
             assert_eq!(
                 bind_label(Some(&Action::Key {
@@ -452,7 +652,11 @@ mod tests {
         assert_eq!(key_display_name(KeyId::WheelClick), "Wheel click");
         assert_eq!(key_display_name(KeyId::Mode), "Mode");
         assert_eq!(key_position_text(KeyId::WheelUp), "wheel");
-        assert_eq!(key_position_text(KeyId::Mode), "wheel column");
+        assert_eq!(key_position_text(KeyId::Mode), "above the thumb pad");
+        assert_eq!(
+            key_position_text_for(Some(DeviceModel::Pro), KeyId::Mode),
+            "above the thumbstick"
+        );
     }
 
     #[test]

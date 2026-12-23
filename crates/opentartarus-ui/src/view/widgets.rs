@@ -163,6 +163,24 @@ pub fn primary_button(_theme: &Theme, status: button::Status) -> button::Style {
     style
 }
 
+/// The record control. Red, because that is what a record button is, and
+/// filled, because it is the one action the panel is built around.
+pub fn record_button(_theme: &Theme, status: button::Status) -> button::Style {
+    let mut style = keycap(
+        theme::COLOR_RECORD,
+        theme::COLOR_RECORD_HOVER,
+        Color::WHITE,
+        theme::RADIUS_CONTROL,
+        status,
+    );
+    // It keeps its red when pressed, or it would look disabled at the moment
+    // it is used. The primary button does the same with its accent.
+    if matches!(status, button::Status::Pressed) {
+        style.background = Some(Background::Color(theme::COLOR_RECORD_PRESSED));
+    }
+    style
+}
+
 /// A normal secondary control.
 pub fn quiet_button(_theme: &Theme, status: button::Status) -> button::Style {
     keycap(
@@ -172,6 +190,30 @@ pub fn quiet_button(_theme: &Theme, status: button::Status) -> button::Style {
         theme::RADIUS_CONTROL,
         status,
     )
+}
+
+/// A chip that can be switched on, used for the combination modifiers.
+/// `on_press` is `None` when the binding cannot take a modifier, which
+/// leaves the chip there but dead, so the row does not jump about.
+pub fn toggle_chip<'a>(
+    label: &'a str,
+    on: bool,
+    message: Option<Message>,
+) -> iced::widget::Button<'a, Message> {
+    let mut control = button(
+        text(label)
+            .size(theme::TEXT_SMALL)
+            .line_height(theme::LINE_HEIGHT_TIGHT),
+    )
+    // Tighter than a plain chip: eight of these sit four to a line in a
+    // panel that is only `INSPECTOR_WIDTH` wide, and a chip's own padding
+    // pushed the widest label onto a second line.
+    .padding([theme::SPACE_XS, theme::SPACE_SM])
+    .style(if on { chip_on_button } else { chip_button });
+    if let Some(message) = message {
+        control = control.on_press(message);
+    }
+    control
 }
 
 /// A small cap, used for the mouse targets and the profile switch. It has
@@ -279,6 +321,20 @@ pub fn selected_effect_button(_theme: &Theme, status: button::Status) -> button:
     )
 }
 
+/// A chip that is switched on. Like the selected effect card, a chip in a
+/// grid has no other cue for its state, so an accent border carries it.
+pub fn chip_on_button(_theme: &Theme, status: button::Status) -> button::Style {
+    control(
+        theme::COLOR_ACCENT_SOFT,
+        theme::COLOR_ACCENT_SOFT,
+        theme::COLOR_TEXT,
+        theme::COLOR_ACCENT,
+        theme::RADIUS_CONTROL,
+        theme::BORDER_SELECTED,
+        status,
+    )
+}
+
 /// Destructive text with no fill: Clear this binding, delete a macro step.
 pub fn danger_text_button(_theme: &Theme, status: button::Status) -> button::Style {
     control(
@@ -299,6 +355,21 @@ pub fn accent_text_button(_theme: &Theme, status: button::Status) -> button::Sty
         Color::TRANSPARENT,
         theme::with_opacity(theme::COLOR_ACCENT, theme::ACCENT_SOFT_ALPHA),
         theme::COLOR_ACCENT,
+        Color::TRANSPARENT,
+        theme::RADIUS_CONTROL,
+        theme::BORDER_NONE,
+        status,
+    )
+}
+
+/// Neutral text with no fill: the lesser of two actions offered side by
+/// side, where a filled cap would pull the eye away from the one the reader
+/// is most likely to want.
+pub fn quiet_text_button(_theme: &Theme, status: button::Status) -> button::Style {
+    control(
+        Color::TRANSPARENT,
+        theme::COLOR_KEY_HOVER,
+        theme::COLOR_TEXT_DIM,
         Color::TRANSPARENT,
         theme::RADIUS_CONTROL,
         theme::BORDER_NONE,
@@ -511,11 +582,12 @@ mod tests {
     // Excludes `primary_button`: it is deliberately accent-filled, and its
     // border is set to the same accent colour as its own fill (see
     // `primary_button` above), so it draws no visible outline. Also
-    // excludes `selected_row_button` and `selected_effect_button`: both
-    // mark a selected state with accent colour by design (a soft fill for
-    // the row, an accent border for the effect card) — each has its own
-    // dedicated test below. Every other control here must never carry an
-    // accent-coloured border at rest.
+    // excludes `selected_row_button`, `selected_effect_button` and
+    // `chip_on_button`: each marks a selected or switched-on state with
+    // accent colour by design (a soft fill for the row, an accent border
+    // for the effect card and the chip) — each has its own dedicated test
+    // below. Every other control here must never carry an accent-coloured
+    // border at rest.
     fn styles() -> [fn(&Theme, button::Status) -> button::Style; 5] {
         [
             quiet_button,
@@ -544,6 +616,21 @@ mod tests {
         assert_eq!(
             plain.background,
             Some(Background::Color(Color::TRANSPARENT))
+        );
+    }
+
+    #[test]
+    fn a_switched_on_chip_reads_apart_from_one_that_is_off() {
+        let theme = theme::theme();
+        let on = chip_on_button(&theme, button::Status::Active);
+        let off = chip_button(&theme, button::Status::Active);
+        assert_eq!(on.border.color, theme::COLOR_ACCENT);
+        assert_eq!(on.border.width, theme::BORDER_SELECTED);
+        assert_ne!(on.background, off.background, "on and off must differ");
+        // Accent-soft, not accent: the primary button keeps the solid fill.
+        assert_eq!(
+            on.background,
+            Some(Background::Color(theme::COLOR_ACCENT_SOFT))
         );
     }
 
@@ -598,12 +685,31 @@ mod tests {
             row_button,
             danger_text_button,
             accent_text_button,
+            record_button,
         ] {
             assert_ne!(
                 style(&theme, button::Status::Active).background,
                 Some(Background::Color(theme::COLOR_ACCENT))
             );
         }
+    }
+
+    #[test]
+    fn the_record_button_is_filled_red_and_stays_red_while_pressed() {
+        let theme = theme::theme();
+        assert_eq!(
+            record_button(&theme, button::Status::Active).background,
+            Some(Background::Color(theme::COLOR_RECORD))
+        );
+        assert_eq!(
+            record_button(&theme, button::Status::Pressed).background,
+            Some(Background::Color(theme::COLOR_RECORD_PRESSED))
+        );
+        // Red on its own is not enough: the text has to stay readable on it.
+        assert_eq!(
+            record_button(&theme, button::Status::Active).text_color,
+            Color::WHITE
+        );
     }
 
     #[test]

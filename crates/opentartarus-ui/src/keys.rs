@@ -20,6 +20,19 @@ pub enum KeyCapture {
     Ignore,
 }
 
+/// A modifier key press reaches the window with its own modifier already
+/// held, so Left Ctrl alone would otherwise record as `Ctrl+Ctrl`. Dropping
+/// the key's own modifier leaves the bare key, and leaves any other held
+/// modifier in place, so `Shift` plus `Left Ctrl` still records as
+/// `Shift+Ctrl`. The held set names no side, so the side is ignored here:
+/// Right Alt arrives with plain Alt held.
+fn without_own_modifier(key: KeyToken, mut modifiers: Vec<Modifier>) -> Vec<Modifier> {
+    if let Some(own) = key.as_modifier() {
+        modifiers.retain(|held| held.kind() != own.kind());
+    }
+    modifiers
+}
+
 pub fn capture_window_key(
     recording: bool,
     combo_focused: bool,
@@ -29,6 +42,7 @@ pub fn capture_window_key(
     let Some(key) = token else {
         return KeyCapture::Ignore;
     };
+    let modifiers = without_own_modifier(key, modifiers);
     if recording {
         return KeyCapture::SubmitRecord { key, modifiers };
     }
@@ -83,6 +97,16 @@ pub const HEX_INPUT_ID: &str = "hex-colour";
 
 pub fn is_hex_input_id(id: Option<&Id>) -> bool {
     id == Some(&Id::new(HEX_INPUT_ID))
+}
+
+pub const RENAME_PROFILE_INPUT_ID: &str = "rename-profile-name";
+
+pub fn rename_profile_widget_id() -> Id {
+    Id::new(RENAME_PROFILE_INPUT_ID)
+}
+
+pub fn is_rename_profile_id(id: Option<&Id>) -> bool {
+    id == Some(&rename_profile_widget_id())
 }
 
 pub fn focused_widget_id() -> impl Operation<Option<Id>> {
@@ -178,10 +202,67 @@ mod tests {
     }
 
     #[test]
-    fn modifier_only_key_is_ignored() {
+    fn an_unmapped_key_is_ignored() {
         assert_eq!(
             capture_window_key(true, false, None, vec![Modifier::Ctrl]),
             KeyCapture::Ignore
+        );
+    }
+
+    #[test]
+    fn a_modifier_key_on_its_own_records_as_that_bare_key() {
+        // The window names no side in the held set, so a right-hand key
+        // arrives with the plain modifier held.
+        for (token, modifier) in [
+            (KeyToken::LeftCtrl, Modifier::Ctrl),
+            (KeyToken::LeftAlt, Modifier::Alt),
+            (KeyToken::LeftShift, Modifier::Shift),
+            (KeyToken::LeftMeta, Modifier::Super),
+            (KeyToken::RightCtrl, Modifier::Ctrl),
+            (KeyToken::RightAlt, Modifier::Alt),
+            (KeyToken::RightShift, Modifier::Shift),
+            (KeyToken::RightMeta, Modifier::Super),
+        ] {
+            assert_eq!(
+                capture_window_key(true, false, Some(token), vec![modifier]),
+                KeyCapture::SubmitRecord {
+                    key: token,
+                    modifiers: vec![],
+                },
+                "{token:?} must record bare"
+            );
+        }
+    }
+
+    #[test]
+    fn a_modifier_key_keeps_the_other_modifiers_held_with_it() {
+        assert_eq!(
+            capture_window_key(
+                true,
+                false,
+                Some(KeyToken::LeftCtrl),
+                vec![Modifier::Ctrl, Modifier::Shift]
+            ),
+            KeyCapture::SubmitRecord {
+                key: KeyToken::LeftCtrl,
+                modifiers: vec![Modifier::Shift],
+            }
+        );
+    }
+
+    #[test]
+    fn a_plain_key_keeps_every_modifier_held_with_it() {
+        assert_eq!(
+            capture_window_key(
+                true,
+                false,
+                Some(KeyToken::C),
+                vec![Modifier::Ctrl, Modifier::Shift]
+            ),
+            KeyCapture::SubmitRecord {
+                key: KeyToken::C,
+                modifiers: vec![Modifier::Ctrl, Modifier::Shift],
+            }
         );
     }
 }

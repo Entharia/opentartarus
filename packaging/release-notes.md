@@ -1,6 +1,20 @@
 OpenTartarus is a Linux app for the Razer Tartarus V2, Tartarus Pro and Tartarus V2 Pro. It remaps the keypad with per-game profiles, the way Synapse does on Windows, and it drives the lighting through OpenRazer.
 
-This is the first build, and it is a test build. It works with a Tartarus V2 and a Tartarus V2 Pro on Wayland. It has not run on a real Tartarus Pro, and it has not been through many distros. If something does not work, please say so, and say which pad and which distro you have. CONTRIBUTING.md lists the rest of what helps.
+This is a test build. It works with a Tartarus V2 and a Tartarus V2 Pro on Wayland, and a contributor reports it working with a Tartarus Pro. It has not been through many distros. If something does not work, please say so, and say which pad and which distro you have. CONTRIBUTING.md lists the rest of what helps.
+
+## What changed in 0.2.4
+
+A key can send any of the eight modifier keys: left and right Shift, Ctrl, Alt and Super. Before, only the three left-hand ones were there.
+
+Press a modifier on its own while the app records, and the app keeps it. It used to drop the press and wait for a different key.
+
+The inspector has a new row of eight "Combination modifiers" toggles. Each one adds that modifier to the key the button already sends. The toggles are also how you pick a side, because the window is told that Ctrl is held and is never told which Ctrl.
+
+The three wheel keys show their binding in the pad picture, and the mode button sits above the thumb pad, where it sits on the device.
+
+"Record a key" is red now. "Revert to shipped" reads "Reset to original".
+
+Thanks to colincci for the three reports (#10, #11, #12) and for building and testing the fix.
 
 ## What it does
 

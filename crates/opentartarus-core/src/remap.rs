@@ -3,9 +3,9 @@ use crate::constants::{
     USB_VID_RAZER,
 };
 use crate::keymap::{
-    analog_axis_center, analog_axis_ratio_for, decode_hat, modifier_to_evdev,
-    mouse_button_to_evdev, token_to_evdev, KeyMap, ABS_HAT0X, ABS_HAT0Y, ABS_RX, ABS_RY, ABS_X,
-    ABS_Y, BTN_THUMBL, BTN_THUMBR, EV_ABS, EV_KEY, EV_REL, GAMEPAD_AXIS_MAX, REL_WHEEL,
+    analog_axis_ratio, modifier_to_evdev, mouse_button_to_evdev, token_to_evdev, KeyMap, ABS_HAT0X,
+    ABS_HAT0Y, ABS_RX, ABS_RY, ABS_X, ABS_Y, BTN_THUMBL, BTN_THUMBR, EV_ABS, EV_KEY, EV_REL,
+    GAMEPAD_AXIS_CENTER, GAMEPAD_AXIS_MAX, REL_WHEEL,
 };
 use crate::types::{
     Action, DeviceModel, Edge, KeyId, MacroKind, MacroStep, MouseTarget, Profile, ProfileSwitch,
@@ -16,6 +16,15 @@ use std::collections::{BTreeMap, BTreeSet};
 const KEY_DOWN: i32 = 1;
 const KEY_REPEAT: i32 = 2;
 const KEY_UP: i32 = 0;
+/// The stick's four directions, which the engine holds as state.
+const STICK_DIRECTIONS: [KeyId; 4] = [
+    KeyId::AnalogUp,
+    KeyId::AnalogDown,
+    KeyId::AnalogLeft,
+    KeyId::AnalogRight,
+];
+/// A deadline that is already due.
+const DUE_NOW_MS: u64 = 0;
 
 #[derive(Debug, Clone)]
 enum MacroOp {
@@ -28,6 +37,18 @@ struct MacroPlay {
     ops: Vec<MacroOp>,
     index: usize,
     due_ms: u64,
+}
+
+/// What a key did when it went down. Its release undoes exactly this, and
+/// not whatever the key is bound to by then: a profile change or a new
+/// binding while the key is down would otherwise leave the old key held.
+#[derive(Debug, Clone)]
+enum Held {
+    Action(Action),
+    /// An unbound key, passed on under its own code.
+    PassedOn {
+        code: u16,
+    },
 }
 
 pub fn allow_grab(vid: u16, pid: u16) -> bool {
@@ -75,10 +96,10 @@ pub struct RemapEngine {
     macro_busy: bool,
     macro_play: Option<MacroPlay>,
     hold: Option<(KeyId, u64, u32)>,
+    /// The keys that are down now. The stick's directions are not here:
+    /// they are held as `analog_*` state and let go by `release_stick`.
+    held: BTreeMap<KeyId, Held>,
     profile_switch: Option<ProfileSwitch>,
-    hat_x: i32,
-    hat_y: i32,
-    hat_dir: Option<KeyId>,
     analog_x: i32,
     analog_y: i32,
     analog_left: bool,
@@ -89,6 +110,19 @@ pub struct RemapEngine {
     stick_rotation_deg: i32,
     /// The last position sent to the virtual controller in analog mode.
     pad_out: (i32, i32),
+    /// Releases owed for a stick let go with no physical event to carry
+    /// them: a profile or stick mode change, or an unplug. Sent first on the
+    /// next `handle` or `tick`, so they always come before new presses.
+    outbox: Vec<Emitted>,
+    /// The stick was let go for a change while it may still be pushed, so
+    /// its current position must be read again under the new profile.
+    stick_resettle: bool,
+}
+
+impl EventSink for Vec<Emitted> {
+    fn emit(&mut self, e: Emitted) {
+        self.push(e);
+    }
 }
 
 /// Turns a stick reading, `x` right and `y` down from -1 to 1, by `degrees`
@@ -122,12 +156,10 @@ impl RemapEngine {
             macro_busy: false,
             macro_play: None,
             hold: None,
+            held: BTreeMap::new(),
             profile_switch: None,
-            hat_x: 0,
-            hat_y: 0,
-            hat_dir: None,
-            analog_x: analog_axis_center(model),
-            analog_y: analog_axis_center(model),
+            analog_x: GAMEPAD_AXIS_CENTER,
+            analog_y: GAMEPAD_AXIS_CENTER,
             analog_left: false,
             analog_right: false,
             analog_up: false,
@@ -135,13 +167,79 @@ impl RemapEngine {
             stick_mode: StickMode::default(),
             stick_rotation_deg: 0,
             pad_out: (0, 0),
+            outbox: Vec::new(),
+            stick_resettle: false,
         }
     }
 
+    /// Changing what the stick does while it is pushed would leave the old
+    /// keys held, or the virtual controller pushed, so the stick is let go
+    /// under the old profile first and read again under the new one.
     pub fn apply_profile(&mut self, p: &Profile) {
-        self.table = p.bindings_for_model(self.model);
-        self.shift_table = p.hypershift_for_model(self.model);
+        let table = p.bindings_for_model(self.model);
+        let shift_table = p.hypershift_for_model(self.model);
+        let stick_changes = p.stick_mode != self.stick_mode
+            || STICK_DIRECTIONS.iter().any(|id| {
+                self.table.get(id) != table.get(id)
+                    || self.shift_table.get(id) != shift_table.get(id)
+            });
+        if stick_changes {
+            self.release_stick();
+            self.stick_resettle = true;
+        }
+        self.table = table;
+        self.shift_table = shift_table;
         self.stick_mode = p.stick_mode;
+    }
+
+    /// Lets go of every held stick direction and centres the virtual
+    /// controller. The releases go out on the next `handle` or `tick`.
+    fn release_stick(&mut self) {
+        let mut out = std::mem::take(&mut self.outbox);
+        for id in STICK_DIRECTIONS {
+            if !analog_pressed(self, id) {
+                continue;
+            }
+            set_analog_pressed(self, id, false);
+            if let Some(action) = self.action_for(id) {
+                self.play_release(&action, &mut out);
+            }
+            self.shifted_keys.remove(&id);
+        }
+        self.emit_pad_stick(0.0, 0.0, &mut out);
+        self.outbox = out;
+    }
+
+    /// Lets go of everything the pad holds down: every key, then the stick.
+    /// For an unplug, which brings no release from the pad. The releases go
+    /// out on the next `handle` or `tick`.
+    pub fn release_all(&mut self) {
+        let mut out = std::mem::take(&mut self.outbox);
+        for pressed in std::mem::take(&mut self.held).into_values() {
+            self.undo_press(&pressed, &mut out);
+        }
+        self.outbox = out;
+        self.release_stick();
+        self.shift_held = false;
+        self.shifted_keys.clear();
+    }
+
+    /// Sends the owed releases, then reads the stick again if a change let
+    /// it go.
+    fn settle(&mut self, sink: &mut impl EventSink, clock: &mut impl Clock) {
+        for e in self.outbox.drain(..) {
+            sink.emit(e);
+        }
+        if std::mem::take(&mut self.stick_resettle) {
+            let ev = RawEvent {
+                vid: USB_VID_RAZER,
+                pid: self.model.usb_pid(),
+                ev_type: EV_ABS,
+                code: ABS_X,
+                value: self.analog_x,
+            };
+            self.drive_stick(ev, sink, clock);
+        }
     }
 
     /// Turns every later stick reading by `degrees`, clockwise.
@@ -151,6 +249,10 @@ impl RemapEngine {
 
     pub fn stick_mode(&self) -> StickMode {
         self.stick_mode
+    }
+
+    pub fn stick_rotation_deg(&self) -> i32 {
+        self.stick_rotation_deg
     }
 
     /// Whether the active profile takes the thumbstick over: it binds part
@@ -167,7 +269,11 @@ impl RemapEngine {
     }
 
     pub fn has_timed_work(&self) -> bool {
-        self.macro_play.is_some() || self.hold.is_some()
+        self.macro_play.is_some() || self.hold.is_some() || self.has_settle_work()
+    }
+
+    fn has_settle_work(&self) -> bool {
+        !self.outbox.is_empty() || self.stick_resettle
     }
 
     /// The profile change the last handled press asked for, if any. Taking
@@ -177,6 +283,9 @@ impl RemapEngine {
     }
 
     pub fn pending_deadline_ms(&self) -> Option<u64> {
+        if self.has_settle_work() {
+            return Some(DUE_NOW_MS);
+        }
         if let Some(play) = &self.macro_play {
             return Some(play.due_ms);
         }
@@ -187,6 +296,7 @@ impl RemapEngine {
     }
 
     pub fn tick(&mut self, sink: &mut impl EventSink, clock: &mut impl Clock) {
+        self.settle(sink, clock);
         self.tick_macro(sink, clock);
         self.tick_hold(sink, clock);
     }
@@ -247,12 +357,9 @@ impl RemapEngine {
         if !allow_grab(ev.vid, ev.pid) {
             return;
         }
+        self.settle(sink, clock);
         if self.model == DeviceModel::V2Pro && ev.ev_type == EV_ABS {
             self.handle_v2_pro_stick(ev, sink, clock);
-            return;
-        }
-        if ev.ev_type == EV_ABS && (ev.code == ABS_HAT0X || ev.code == ABS_HAT0Y) {
-            self.handle_hat(ev, sink, clock);
             return;
         }
         if ev.ev_type == EV_ABS && (ev.code == ABS_X || ev.code == ABS_Y) {
@@ -301,34 +408,20 @@ impl RemapEngine {
         self.handle_analog(RawEvent { code, value, ..ev }, sink, clock);
     }
 
-    fn handle_hat(&mut self, ev: RawEvent, sink: &mut impl EventSink, clock: &mut impl Clock) {
-        if ev.code == ABS_HAT0X {
-            self.hat_x = ev.value;
-        } else {
-            self.hat_y = ev.value;
-        }
-        let next = decode_hat(self.hat_x, self.hat_y);
-        if next == self.hat_dir {
-            return;
-        }
-        if let Some(prev) = self.hat_dir {
-            self.dispatch(prev, KEY_UP, ev, sink, clock);
-        }
-        self.hat_dir = next;
-        if let Some(id) = next {
-            self.dispatch(id, KEY_DOWN, ev, sink, clock);
-        }
-    }
-
     fn handle_analog(&mut self, ev: RawEvent, sink: &mut impl EventSink, clock: &mut impl Clock) {
         if ev.code == ABS_X {
             self.analog_x = ev.value;
         } else {
             self.analog_y = ev.value;
         }
+        self.drive_stick(ev, sink, clock);
+    }
+
+    /// Plays the stick's current position through the stick mode.
+    fn drive_stick(&mut self, ev: RawEvent, sink: &mut impl EventSink, clock: &mut impl Clock) {
         let (x, y) = rotate_stick(
-            analog_axis_ratio_for(self.model, self.analog_x),
-            analog_axis_ratio_for(self.model, self.analog_y),
+            analog_axis_ratio(self.analog_x),
+            analog_axis_ratio(self.analog_y),
             self.stick_rotation_deg,
         );
         match self.stick_mode {
@@ -455,14 +548,24 @@ impl RemapEngine {
         sink: &mut impl EventSink,
         clock: &mut impl Clock,
     ) {
+        // Letting go of Hypershift always closes the layer, even if a profile
+        // change bound it while it was down.
+        if key_id == KeyId::Hypershift && value == KEY_UP {
+            self.shift_held = false;
+        }
         // Unbound, Hypershift is the layer key: it sends nothing itself.
         if key_id == KeyId::Hypershift && !self.table.contains_key(&key_id) {
-            match value {
-                KEY_DOWN => self.shift_held = true,
-                KEY_UP => self.shift_held = false,
-                _ => {}
+            if value == KEY_DOWN {
+                self.shift_held = true;
             }
             return;
+        }
+        if value == KEY_UP {
+            if let Some(pressed) = self.held.remove(&key_id) {
+                self.shifted_keys.remove(&key_id);
+                self.undo_press(&pressed, sink);
+                return;
+            }
         }
         if value == KEY_DOWN {
             if self.shift_held && self.shift_table.contains_key(&key_id) {
@@ -475,11 +578,13 @@ impl RemapEngine {
         if value == KEY_UP {
             self.shifted_keys.remove(&key_id);
         }
+        let is_key_press = ev.ev_type == EV_KEY && value == KEY_DOWN;
         match action {
             // The virtual devices have no axes and no gamepad buttons, so an
-            // unbound stick, hat or gamepad button has nothing to pass on.
-            // In analog mode an unbound stick click is the virtual
-            // controller's stick button, so games get the whole stick.
+            // unbound stick, hat, thumb direction or gamepad button has
+            // nothing to pass on. In analog mode an unbound stick click is
+            // the virtual controller's stick button, so games get the whole
+            // stick.
             None if key_id == KeyId::StickClick && self.stick_mode.is_analog() => {
                 let button = if self.stick_mode == StickMode::AnalogRight {
                     BTN_THUMBR
@@ -495,8 +600,11 @@ impl RemapEngine {
                     });
                 }
             }
-            None if ev.ev_type == EV_ABS || key_id.is_stick() => {}
+            None if ev.ev_type == EV_ABS || key_id.is_stick() || key_id.is_thumb() => {}
             None => {
+                if is_key_press {
+                    self.held.insert(key_id, Held::PassedOn { code: ev.code });
+                }
                 sink.emit(Emitted {
                     keyboard: ev.ev_type == EV_KEY,
                     ev_type: ev.ev_type,
@@ -505,7 +613,12 @@ impl RemapEngine {
                 });
             }
             Some(action) => match value {
-                KEY_DOWN => self.play_press(key_id, &action, sink, clock),
+                KEY_DOWN => {
+                    self.play_press(key_id, &action, sink, clock);
+                    if is_key_press {
+                        self.held.insert(key_id, Held::Action(action));
+                    }
+                }
                 KEY_REPEAT => self.play_repeat(key_id, &action, sink, clock),
                 KEY_UP => self.play_release(&action, sink),
                 _ => {}
@@ -546,6 +659,13 @@ impl RemapEngine {
         _sink: &mut impl EventSink,
         _clock: &mut impl Clock,
     ) {
+    }
+
+    fn undo_press(&mut self, pressed: &Held, sink: &mut impl EventSink) {
+        match pressed {
+            Held::Action(action) => self.play_release(action, sink),
+            Held::PassedOn { code } => emit_key(sink, *code, KEY_UP),
+        }
     }
 
     fn play_release(&mut self, action: &Action, sink: &mut impl EventSink) {
@@ -717,7 +837,7 @@ mod tests {
         }
     }
 
-    fn engine_with(kp01: Action) -> RemapEngine {
+    fn profile_binding(key: KeyId, action: Action) -> Profile {
         let mut p = Profile {
             id: "t".into(),
             name: "t".into(),
@@ -738,10 +858,85 @@ mod tests {
             setup_note: None,
             shipped_revision: None,
         };
-        p.bindings.insert(KeyId::Kp01, kp01);
+        p.bindings.insert(key, action);
+        p
+    }
+
+    fn engine_with(kp01: Action) -> RemapEngine {
         let mut e = RemapEngine::new(DeviceModel::V2);
-        e.apply_profile(&p);
+        e.apply_profile(&profile_binding(KeyId::Kp01, kp01));
         e
+    }
+
+    fn key_action(key: KeyToken) -> Action {
+        Action::Key {
+            key,
+            modifiers: vec![],
+        }
+    }
+
+    fn key_edges(sink: &FakeSink) -> Vec<(u16, i32)> {
+        sink.0.iter().map(|x| (x.code, x.value)).collect()
+    }
+
+    /// A player holds a movement key and presses the profile-switch key. The
+    /// held key must come up as the key that went down, or it stays down
+    /// until some other keyboard presses it.
+    #[test]
+    fn a_key_held_across_a_profile_change_is_released_as_it_was_pressed() {
+        let mut e = engine_with(key_action(KeyToken::Q));
+        let mut s = FakeSink(vec![]);
+        let mut c = FakeClock { t: 0 };
+        e.handle(press_kp01(), &mut s, &mut c);
+        e.apply_profile(&profile_binding(KeyId::Kp01, key_action(KeyToken::E)));
+        e.handle(
+            RawEvent {
+                value: KEY_UP,
+                ..press_kp01()
+            },
+            &mut s,
+            &mut c,
+        );
+        let q = crate::keymap::token_to_evdev(KeyToken::Q);
+        assert_eq!(key_edges(&s), vec![(q, KEY_DOWN), (q, KEY_UP)]);
+    }
+
+    #[test]
+    fn a_key_passed_on_unbound_is_released_as_itself_after_it_gets_a_binding() {
+        let mut e = RemapEngine::new(DeviceModel::V2);
+        let mut s = FakeSink(vec![]);
+        let mut c = FakeClock { t: 0 };
+        let raw = press_kp01();
+        e.handle(raw, &mut s, &mut c);
+        e.apply_profile(&profile_binding(KeyId::Kp01, key_action(KeyToken::E)));
+        e.handle(
+            RawEvent {
+                value: KEY_UP,
+                ..raw
+            },
+            &mut s,
+            &mut c,
+        );
+        assert_eq!(
+            key_edges(&s),
+            vec![(raw.code, KEY_DOWN), (raw.code, KEY_UP)]
+        );
+    }
+
+    /// An unplug brings no release from the pad, so the engine must send it.
+    #[test]
+    fn release_all_lets_go_of_every_held_key_once() {
+        let mut e = engine_with(key_action(KeyToken::Q));
+        let mut s = FakeSink(vec![]);
+        let mut c = FakeClock { t: 0 };
+        e.handle(press_kp01(), &mut s, &mut c);
+        e.release_all();
+        assert!(e.has_timed_work());
+        e.tick(&mut s, &mut c);
+        e.release_all();
+        e.tick(&mut s, &mut c);
+        let q = crate::keymap::token_to_evdev(KeyToken::Q);
+        assert_eq!(key_edges(&s), vec![(q, KEY_DOWN), (q, KEY_UP)]);
     }
 
     fn press_kp01() -> RawEvent {
@@ -939,6 +1134,10 @@ mod tests {
     }
 
     fn profile_with(model: DeviceModel, id: KeyId, action: Action) -> RemapEngine {
+        profile_with_bindings(model, vec![(id, action)])
+    }
+
+    fn profile_with_bindings(model: DeviceModel, binds: Vec<(KeyId, Action)>) -> RemapEngine {
         let mut p = Profile {
             id: "t".into(),
             name: "t".into(),
@@ -959,78 +1158,155 @@ mod tests {
             setup_note: None,
             shipped_revision: None,
         };
-        p.bindings.insert(id, action);
+        for (id, action) in binds {
+            p.bindings.insert(id, action);
+        }
         let mut e = RemapEngine::new(model);
         e.apply_profile(&p);
         e
     }
 
     #[test]
-    fn thumb_hat_eight_way_is_first_class() {
-        let mut e = profile_with(
+    fn the_v2_thumb_pad_arrives_as_arrow_keys_two_at_a_time() {
+        // A real V2 (1532:022b) sends its thumb pad as the four arrow keys
+        // on its extra-keys node, not as a hat. A corner push holds two of
+        // them at once, so both bound directions fire.
+        let key = |token: KeyToken| Action::Key {
+            key: token,
+            modifiers: vec![],
+        };
+        let mut e = profile_with_bindings(
             DeviceModel::V2,
-            KeyId::ThumbNe,
-            Action::Key {
-                key: KeyToken::W,
-                modifiers: vec![],
-            },
+            vec![
+                (KeyId::ThumbN, key(KeyToken::W)),
+                (KeyId::ThumbW, key(KeyToken::A)),
+            ],
         );
         let mut s = FakeSink(vec![]);
         let mut c = FakeClock { t: 0 };
         let w = crate::keymap::token_to_evdev(KeyToken::W);
-        e.handle(
-            RawEvent {
-                vid: USB_VID_RAZER,
-                pid: USB_PID_TARTARUS_V2,
-                ev_type: 3,
-                code: 16,
-                value: 1,
-            },
-            &mut s,
-            &mut c,
-        );
-        e.handle(
-            RawEvent {
-                vid: USB_VID_RAZER,
-                pid: USB_PID_TARTARUS_V2,
-                ev_type: 3,
-                code: 17,
-                value: -1,
-            },
-            &mut s,
-            &mut c,
-        );
+        let a = crate::keymap::token_to_evdev(KeyToken::A);
+        let arrow = |code: u16, value: i32| RawEvent {
+            vid: USB_VID_RAZER,
+            pid: USB_PID_TARTARUS_V2,
+            ev_type: 1,
+            code,
+            value,
+        };
+        let up = crate::keymap::token_to_evdev(KeyToken::Up);
+        let left = crate::keymap::token_to_evdev(KeyToken::Left);
+
+        // North-west: up and left are held together.
+        e.handle(arrow(up, 1), &mut s, &mut c);
+        e.handle(arrow(left, 1), &mut s, &mut c);
         assert!(s.0.iter().any(|x| x.code == w && x.value == 1));
+        assert!(s.0.iter().any(|x| x.code == a && x.value == 1));
+
+        // The pad repeats while a direction is held. A repeat must not
+        // press the binding again.
         s.0.clear();
-        e.handle(
-            RawEvent {
-                vid: USB_VID_RAZER,
-                pid: USB_PID_TARTARUS_V2,
-                ev_type: 3,
-                code: 16,
-                value: 0,
-            },
-            &mut s,
-            &mut c,
-        );
-        e.handle(
-            RawEvent {
-                vid: USB_VID_RAZER,
-                pid: USB_PID_TARTARUS_V2,
-                ev_type: 3,
-                code: 17,
-                value: 0,
-            },
-            &mut s,
-            &mut c,
-        );
+        e.handle(arrow(up, 2), &mut s, &mut c);
+        assert!(s.0.is_empty(), "a pad repeat plays nothing");
+
+        // Letting go of both releases both.
+        e.handle(arrow(up, 0), &mut s, &mut c);
+        e.handle(arrow(left, 0), &mut s, &mut c);
         assert!(s.0.iter().any(|x| x.code == w && x.value == 0));
+        assert!(s.0.iter().any(|x| x.code == a && x.value == 0));
+
+        // An unbound direction is swallowed, not leaked as its arrow key.
+        s.0.clear();
+        let right = crate::keymap::token_to_evdev(KeyToken::Right);
+        e.handle(arrow(right, 1), &mut s, &mut c);
+        assert!(s.0.is_empty(), "an unbound direction leaks nothing");
+    }
+
+    #[test]
+    fn pro_remaps_the_codes_a_real_pad_sends() {
+        let mut p = Profile {
+            id: "t".into(),
+            name: "t".into(),
+            game: crate::types::GameId::Default,
+            device_models: vec![DeviceModel::Pro],
+            bindings: BTreeMap::new(),
+            model_bindings: BTreeMap::new(),
+            hypershift: BTreeMap::new(),
+            stick_mode: StickMode::default(),
+            lighting: Lighting {
+                effect: LightingEffect::None,
+                brightness: 80,
+                color: None,
+                frame: None,
+                animation: None,
+            },
+            unknown_key_ids: false,
+            setup_note: None,
+            shipped_revision: None,
+        };
+        let key = |token: KeyToken| Action::Key {
+            key: token,
+            modifiers: vec![],
+        };
+        p.bindings.insert(KeyId::Kp07, key(KeyToken::D));
+        p.bindings.insert(KeyId::Kp20, key(KeyToken::S));
+        p.bindings.insert(KeyId::ThumbN, key(KeyToken::W));
+        let mut e = RemapEngine::new(DeviceModel::Pro);
+        e.apply_profile(&p);
+        let mut s = FakeSink(vec![]);
+        let mut c = FakeClock { t: 0 };
+        let press = |code: u16, value: i32| RawEvent {
+            vid: USB_VID_RAZER,
+            pid: crate::constants::USB_PID_TARTARUS_PRO,
+            ev_type: 1,
+            code,
+            value,
+        };
+        let d = crate::keymap::token_to_evdev(KeyToken::D);
+        let w = crate::keymap::token_to_evdev(KeyToken::W);
+        let s_key = crate::keymap::token_to_evdev(KeyToken::S);
+
+        // Key 07 sends Q on a real Pro, and lands on kp07, not on kp11.
+        e.handle(press(16, 1), &mut s, &mut c);
+        e.handle(press(16, 0), &mut s, &mut c);
+        assert!(s
+            .0
+            .iter()
+            .any(|x| x.keyboard && x.code == d && x.value == 1));
+        assert!(s
+            .0
+            .iter()
+            .any(|x| x.keyboard && x.code == d && x.value == 0));
+
+        // The thumb space key.
+        e.handle(press(57, 1), &mut s, &mut c);
+        assert!(s
+            .0
+            .iter()
+            .any(|x| x.keyboard && x.code == s_key && x.value == 1));
+
+        // The stick: north fires its binding, and an east press with no
+        // binding is swallowed rather than leaking the arrow key.
+        e.handle(press(103, 1), &mut s, &mut c);
+        assert!(s
+            .0
+            .iter()
+            .any(|x| x.keyboard && x.code == w && x.value == 1));
+        s.0.clear();
+        e.handle(press(106, 1), &mut s, &mut c);
+        assert!(s.0.is_empty(), "an unbound stick direction leaks nothing");
+
+        // The mode button with no binding passes on what the pad sends.
+        s.0.clear();
+        e.handle(press(56, 1), &mut s, &mut c);
+        e.handle(press(56, 0), &mut s, &mut c);
+        assert!(s.0.iter().any(|x| x.code == 56 && x.value == 1));
+        assert!(s.0.iter().any(|x| x.code == 56 && x.value == 0));
     }
 
     #[test]
     fn analog_uses_press_and_release_ratios() {
         let mut e = profile_with(
-            DeviceModel::Pro,
+            DeviceModel::V2Pro,
             KeyId::AnalogRight,
             Action::Key {
                 key: KeyToken::D,
@@ -1042,17 +1318,20 @@ mod tests {
         let d = crate::keymap::token_to_evdev(KeyToken::D);
         let press = RawEvent {
             vid: USB_VID_RAZER,
-            pid: crate::constants::USB_PID_TARTARUS_PRO,
+            pid: crate::constants::USB_PID_TARTARUS_V2_PRO,
             ev_type: 3,
             code: 0,
-            value: 180,
+            // A gamepad axis: full right is 32767, so these are 43%, 31%
+            // and 27% of the travel, over and under the 40% press and 30%
+            // release points.
+            value: 14000,
         };
         e.handle(press, &mut s, &mut c);
         assert!(s.0.iter().any(|x| x.code == d && x.value == 1));
         s.0.clear();
         e.handle(
             RawEvent {
-                value: 168,
+                value: 10000,
                 ..press
             },
             &mut s,
@@ -1061,7 +1340,7 @@ mod tests {
         assert!(s.0.is_empty());
         e.handle(
             RawEvent {
-                value: 160,
+                value: 9000,
                 ..press
             },
             &mut s,
@@ -1704,5 +1983,109 @@ mod tests {
         let mut e = RemapEngine::new(DeviceModel::V2Pro);
         e.apply_profile(&p);
         assert!(e.binds_stick());
+    }
+
+    fn deadlock_with_mode(mode: StickMode) -> Profile {
+        let mut p: Profile =
+            serde_json::from_str(crate::pack::shipped_json("deadlock").unwrap()).unwrap();
+        p.stick_mode = mode;
+        p
+    }
+
+    fn tick_once(e: &mut RemapEngine, s: &mut FakeSink) {
+        let mut c = FakeClock { t: 0 };
+        e.tick(s, &mut c);
+    }
+
+    fn last_axis(s: &FakeSink, code: u16) -> Option<i32> {
+        s.0.iter()
+            .rev()
+            .find(|ev| ev.ev_type == EV_ABS && ev.code == code)
+            .map(|ev| ev.value)
+    }
+
+    #[test]
+    fn a_held_stick_lets_go_of_its_keys_when_the_mode_turns_analog() {
+        let w = crate::keymap::token_to_evdev(KeyToken::W);
+        let mut e = deadlock_on_v2_pro(StickMode::Keys8, 0);
+        let mut s = FakeSink(vec![]);
+        push(&mut e, 0, -32768, &mut s);
+        assert_eq!(held_keys(&s), [w].into());
+
+        e.apply_profile(&deadlock_with_mode(StickMode::AnalogLeft));
+        assert!(e.has_timed_work(), "the release is owed");
+        assert_eq!(e.pending_deadline_ms(), Some(DUE_NOW_MS));
+        tick_once(&mut e, &mut s);
+        assert!(held_keys(&s).is_empty(), "W is let go");
+        assert_eq!(
+            last_axis(&s, ABS_Y),
+            Some(-GAMEPAD_AXIS_MAX),
+            "the stick still pushed is read again as the controller"
+        );
+        assert!(!e.has_timed_work());
+    }
+
+    #[test]
+    fn a_pushed_controller_is_centred_when_the_mode_turns_to_keys() {
+        let d = crate::keymap::token_to_evdev(KeyToken::D);
+        let mut e = deadlock_on_v2_pro(StickMode::AnalogLeft, 0);
+        let mut s = FakeSink(vec![]);
+        push(&mut e, 32767, 0, &mut s);
+        assert_eq!(last_axis(&s, ABS_X), Some(GAMEPAD_AXIS_MAX));
+
+        e.apply_profile(&deadlock_with_mode(StickMode::Keys8));
+        tick_once(&mut e, &mut s);
+        assert_eq!(last_axis(&s, ABS_X), Some(0), "the controller is centred");
+        assert_eq!(held_keys(&s), [d].into(), "the push now presses D");
+    }
+
+    #[test]
+    fn the_releases_go_out_before_the_next_stick_event() {
+        let w = crate::keymap::token_to_evdev(KeyToken::W);
+        let mut e = deadlock_on_v2_pro(StickMode::Keys8, 0);
+        let mut s = FakeSink(vec![]);
+        push(&mut e, 0, -32768, &mut s);
+        e.apply_profile(&deadlock_with_mode(StickMode::Keys4));
+        // A stick event arrives before any tick: the owed release of W
+        // comes first, then W is pressed again under 4-way.
+        push(&mut e, 0, -32768, &mut s);
+        let edges: Vec<(u16, i32)> = s.0.iter().map(|ev| (ev.code, ev.value)).collect();
+        assert_eq!(edges, vec![(w, 1), (w, 0), (w, 1)]);
+        assert_eq!(held_keys(&s), [w].into());
+    }
+
+    #[test]
+    fn an_edit_that_leaves_the_stick_alone_keeps_it_held() {
+        let w = crate::keymap::token_to_evdev(KeyToken::W);
+        let mut e = deadlock_on_v2_pro(StickMode::Keys8, 0);
+        let mut s = FakeSink(vec![]);
+        push(&mut e, 0, -32768, &mut s);
+        let mut p = deadlock_with_mode(StickMode::Keys8);
+        p.model_bindings
+            .get_mut(&DeviceModel::V2Pro)
+            .unwrap()
+            .remove(&KeyId::Kp01);
+        e.apply_profile(&p);
+        assert!(!e.has_timed_work());
+        tick_once(&mut e, &mut s);
+        assert_eq!(held_keys(&s), [w].into(), "no release, no blip");
+    }
+
+    #[test]
+    fn letting_go_of_the_stick_on_unplug_releases_without_pressing_again() {
+        let mut e = deadlock_on_v2_pro(StickMode::Keys8, 0);
+        let mut s = FakeSink(vec![]);
+        push(&mut e, 23000, -23000, &mut s);
+        assert_eq!(held_keys(&s).len(), 2);
+        e.release_stick();
+        tick_once(&mut e, &mut s);
+        assert!(held_keys(&s).is_empty());
+
+        let mut e = deadlock_on_v2_pro(StickMode::AnalogRight, 0);
+        let mut s = FakeSink(vec![]);
+        push(&mut e, 0, 32767, &mut s);
+        e.release_stick();
+        tick_once(&mut e, &mut s);
+        assert_eq!(last_axis(&s, ABS_RY), Some(0));
     }
 }

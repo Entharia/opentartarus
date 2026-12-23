@@ -10,7 +10,7 @@ Two processes make up the app. A tray daemon grabs the keypad, plays the remaps,
 
 Source: https://github.com/PikkonMG/opentartarus
 
-**Status: testing.** Version 0.1.0 is an early build, marked as a pre-release on GitHub. It works on the developer's machine with a Tartarus V2. The Tartarus Pro path is built from Razer's specification and has not been tried on a real Pro. The Tartarus V2 Pro key map was recorded from a real V2 Pro, and its keys, stick and profiles were tried on one. Bug reports are welcome; see CONTRIBUTING.md for what to include.
+**Status: testing.** Version 0.2.4 is an early build, marked as a pre-release on GitHub. The Tartarus V2 key map was recorded from a real V2 (`1532:022b`, hardware revision `0200`) on the developer's machine: its 20 keys, wheel, thumb pad and mode button. The Tartarus Pro key map was recorded from a real Pro by a contributor, who checked its keys, wheel, stick and mode button on that pad; the developer has no Pro to try it on. The Tartarus V2 Pro key map was recorded from a real V2 Pro, and its keys, stick and profiles were tried on one. Bug reports are welcome; see CONTRIBUTING.md for what to include.
 
 ## What you need
 
@@ -34,15 +34,39 @@ The pad is drawn in the window. Click a key to change what it sends. A key can s
 
 To set a key, press "Record a key" and then press the key you want on your keyboard or on the pad. You can also type a combo into the box, or click one of the chips.
 
+"Held keys" binds the key to a bare modifier, such as Shift on its own. "Combination modifiers" is different: each toggle adds a modifier to the key you already picked, and clicking it again takes it off. Use those to build a combo that names a side, such as right Ctrl plus H, which recording cannot do because the window only reports that Ctrl is held, never which Ctrl. They also reach a key your own keyboard does not have.
+
 Thirteen profiles ship with the app. Default is Razer's own layout: the left of a keyboard, with 1 to 5 on the top row, Tab Q W E R under that, Caps A S D F on the rest row, Shift Z X C at the bottom, Space on the thumb key and the arrow keys on the thumb pad. Any game's own key settings work with it as is.
 
 The other twelve are built from each game's default PC bindings: Counter-Strike 2, Deadlock, Diablo 4, Dota 2, Elden Ring, Elder Scrolls Online, Final Fantasy XIV, Guild Wars 2, Minecraft, Overwatch 2, Path of Exile and World of Warcraft. All of them run on Linux, natively or through Proton. Games that move with WASD put movement on the thumb pad and the most used actions on the rest row. Two profiles need a step inside the game first. Diablo 4 needs its Keyboard Movement preset switched on. Elden Ring uses the layout the game shipped with, and a save made after patch 1.12 has Jump and Dodge on different keys. The window shows that note when the profile is active and no key is selected.
 
 The Tartarus V2 Pro's face is shaped differently, so every profile has a second layout made for it, and the window shows that one when a V2 Pro is plugged in. The busiest actions sit on the rest row and the rows just above and below it, so a small hand reaches them without moving. The top row and the far right column hold only menus and maps. Games that move with WASD put movement on the stick, and pressing the stick does something you want while moving, such as crouch, sprint or dodge. Editing a key on a V2 Pro changes only the V2 Pro layout.
 
-You can make your own profiles. "+ New profile" at the bottom of the list copies whatever is selected under a new name. Custom profiles get a delete button. Shipped profiles cannot be deleted, but any edit to one can be undone with "Revert to shipped".
+You can make your own profiles. "+ New profile" at the bottom of the list copies whatever is selected under a new name. Custom profiles get a delete button. Shipped profiles cannot be deleted, but any edit to one can be undone with "Reset to original".
 
-The first time you apply a shipped profile the app copies it into `~/.config/opentartarus/profiles/`. Edits go to that copy. A copy you have never edited follows the app: when a new version ships a better layout for that game, your copy is replaced with it. The moment you change one key, the copy becomes yours and the app stops touching it. "Revert to shipped" throws your changes away and puts it back under the app's care.
+Any profile can be renamed, shipped ones included: select it and press "Rename". Enter saves the name and Escape drops it. Renaming a shipped profile counts as an edit, so that copy stops following the app and "Reset to original" puts its own name back with the rest of it.
+
+The tray menu lists every profile under "Profiles", your own as well as the shipped ones, under the names you gave them.
+
+The first time you apply a shipped profile the app copies it into `~/.config/opentartarus/profiles/`. Edits go to that copy. A copy you have never edited follows the app: when a new version ships a better layout for that game, your copy is replaced with it. The moment you change one key, the copy becomes yours and the app stops touching it. "Reset to original" throws your changes away and puts it back under the app's care.
+
+## Tartarus V2
+
+The V2 has 20 keys in rows of 5, 5, 5 and 4, a thumb key under them, a scroll wheel that clicks, and an eight-way thumb pad. The window draws that layout and numbers the keys 01 to 20 along the rows.
+
+On its own the pad sends the left of a keyboard: 1 to 5 on the top row, Tab Q W E R under that, Caps A S D F on the rest row, Shift Z X C at the bottom, and Space on the thumb key. The wheel steps and its click use their own slots. With nothing bound, the mode button next to the wheel still sends the left Alt the pad sends.
+
+The thumb pad sends the four arrow keys, so OpenTartarus binds it as four directions: north, east, south and west. The pad sends no diagonal of its own. Push a corner and it holds two directions at once, so a profile that binds all four gets the diagonal without a binding for it. This was recorded from a real V2 (`1532:022b`, hardware revision `0200`) with nothing else grabbing the pad.
+
+Another remapper that grabs keyboards, such as keyd or input-remapper, takes the V2's key nodes for itself. OpenTartarus then sees no presses from the pad. Stop the other remapper, or leave the keypad out of its configuration.
+
+## Tartarus Pro
+
+The Pro has 20 keys in rows of 5, 5, 5 and 4, a thumb space key under them, a scroll wheel that clicks, and a stick that does not click. The window draws that layout and numbers the keys 01 to 20 along the rows.
+
+On its own the pad sends the left of a keyboard: 1 to 5 on the top row, Tab Q W E R under that, Caps A S D F on the rest row, Shift Z X C at the bottom, and Space on the thumb key. Each of those keys uses the same key slot as the V2 key in the same place, so a profile made on a V2 works on it unchanged. The wheel steps and its click, and the mode button next to the wheel, use their own slots too; with nothing bound, the mode button still sends the left Alt the pad sends.
+
+The stick shows up as the four arrow keys. OpenTartarus binds them as the stick's four directions, the same slots the V2's thumb pad and the V2 Pro's thumbstick use, so every shipped profile's movement bindings work on it as they are. A corner push holds two directions at once. The stick has no press of its own, and it has no analog depth to read, so the analog stick modes the V2 Pro offers are not offered for the Pro.
 
 ## Tartarus V2 Pro
 
@@ -125,6 +149,23 @@ The window has no system title bar. Drag it by its own header. The header holds 
 
 The daemon writes its log to `~/.local/state/opentartarus/opentartarus.log`, or under `$XDG_STATE_HOME` if that is set.
 
+## Update check
+
+When the window opens, the app asks GitHub once whether a newer release is
+out. If there is one, a line appears under the header with its version, a
+"What's new" button that opens the releases page, and "Not now" to clear it.
+Nothing downloads or installs itself.
+
+The request sends only the program name and its version. It carries nothing
+about you or your machine. Being offline, or any other failure, leaves the
+window as it is and says nothing.
+
+To make no request at all, set:
+
+```
+OPENTARTARUS_NO_UPDATE_CHECK=1
+```
+
 ## How to test
 
 ```
@@ -146,6 +187,8 @@ The keypad and `/dev/uinput` need the group `opentartarus`. The udev rule in `pa
 After a successful fix, unplug the Tartarus, wait a second, and plug it back in. If the app still cannot open the device, sign out and back in so the new group applies.
 
 Login start files are in `packaging/`: a systemd user unit at `packaging/systemd/opentartarus-daemon.service`, and `packaging/autostart/opentartarus-daemon.desktop`. The window launcher is `packaging/desktop/opentartarus.desktop`.
+
+Only one daemon ever runs. It takes an exclusive lock on `daemon.lock`, beside its socket in the runtime directory, before it touches anything else. A second one finds the lock held, writes `already_running` to the log and stops with a success code, so having both login start files in place costs nothing and a service manager does not try again.
 
 ### Icon
 

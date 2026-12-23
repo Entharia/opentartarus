@@ -9,7 +9,7 @@ use opentartarus_core::keymap::{
     BTN_RIGHT, BTN_SIDE, BTN_THUMBL, BTN_THUMBR, EV_ABS, EV_REL, REL_WHEEL,
 };
 use opentartarus_core::remap::{Emitted, EventSink};
-use opentartarus_core::types::{KeyToken, Modifier, MouseButton};
+use opentartarus_core::types::{KeyToken, Modifier, MouseButton, ALL_KEY_TOKENS};
 
 pub const KEYBOARD_NAME: &str = "OpenTartarus Keyboard";
 pub const MOUSE_NAME: &str = "OpenTartarus Mouse";
@@ -32,7 +32,15 @@ pub struct UinputSink {
     mouse: VirtualDevice,
     /// Made the first time a profile hands the stick to games, so a player
     /// who never does that never sees an extra controller in their games.
-    controller: Option<VirtualDevice>,
+    controller: Controller,
+}
+
+enum Controller {
+    NotBuilt,
+    Built(VirtualDevice),
+    /// The build failed once. It is not tried again, because the stick
+    /// sends hundreds of events a second and each try would log a line.
+    Failed,
 }
 
 impl UinputSink {
@@ -40,21 +48,24 @@ impl UinputSink {
         Ok(Self {
             keyboard: build_keyboard()?,
             mouse: build_mouse()?,
-            controller: None,
+            controller: Controller::NotBuilt,
         })
     }
 
     fn controller(&mut self) -> Option<&mut VirtualDevice> {
-        if self.controller.is_none() {
-            match build_controller() {
-                Ok(device) => self.controller = Some(device),
+        if matches!(self.controller, Controller::NotBuilt) {
+            self.controller = match build_controller() {
+                Ok(device) => Controller::Built(device),
                 Err(_) => {
                     crate::log::write(&ErrorCode::Permission.log_line(Some("virtual controller")));
-                    return None;
+                    Controller::Failed
                 }
-            }
+            };
         }
-        self.controller.as_mut()
+        match &mut self.controller {
+            Controller::Built(device) => Some(device),
+            Controller::NotBuilt | Controller::Failed => None,
+        }
     }
 }
 
@@ -111,8 +122,8 @@ fn build_keyboard() -> Result<VirtualDevice, ErrorCode> {
     for token in ALL_KEY_TOKENS {
         keys.insert(KeyCode::new(token_to_evdev(*token)));
     }
-    for modifier in ALL_MODIFIERS {
-        keys.insert(KeyCode::new(modifier_to_evdev(*modifier)));
+    for modifier in Modifier::ALL {
+        keys.insert(KeyCode::new(modifier_to_evdev(modifier)));
     }
     VirtualDevice::builder()
         .map_err(|_| ErrorCode::Permission)?
@@ -189,121 +200,6 @@ fn build_controller() -> Result<VirtualDevice, ErrorCode> {
     }
     builder.build().map_err(|_| ErrorCode::Permission)
 }
-
-const ALL_KEY_TOKENS: &[KeyToken] = &[
-    KeyToken::A,
-    KeyToken::B,
-    KeyToken::C,
-    KeyToken::D,
-    KeyToken::E,
-    KeyToken::F,
-    KeyToken::G,
-    KeyToken::H,
-    KeyToken::I,
-    KeyToken::J,
-    KeyToken::K,
-    KeyToken::L,
-    KeyToken::M,
-    KeyToken::N,
-    KeyToken::O,
-    KeyToken::P,
-    KeyToken::Q,
-    KeyToken::R,
-    KeyToken::S,
-    KeyToken::T,
-    KeyToken::U,
-    KeyToken::V,
-    KeyToken::W,
-    KeyToken::X,
-    KeyToken::Y,
-    KeyToken::Z,
-    KeyToken::Num0,
-    KeyToken::Num1,
-    KeyToken::Num2,
-    KeyToken::Num3,
-    KeyToken::Num4,
-    KeyToken::Num5,
-    KeyToken::Num6,
-    KeyToken::Num7,
-    KeyToken::Num8,
-    KeyToken::Num9,
-    KeyToken::F1,
-    KeyToken::F2,
-    KeyToken::F3,
-    KeyToken::F4,
-    KeyToken::F5,
-    KeyToken::F6,
-    KeyToken::F7,
-    KeyToken::F8,
-    KeyToken::F9,
-    KeyToken::F10,
-    KeyToken::F11,
-    KeyToken::F12,
-    KeyToken::Escape,
-    KeyToken::Tab,
-    KeyToken::Backspace,
-    KeyToken::Enter,
-    KeyToken::Space,
-    KeyToken::Insert,
-    KeyToken::Delete,
-    KeyToken::Home,
-    KeyToken::End,
-    KeyToken::PageUp,
-    KeyToken::PageDown,
-    KeyToken::Up,
-    KeyToken::Down,
-    KeyToken::Left,
-    KeyToken::Right,
-    KeyToken::Minus,
-    KeyToken::Equal,
-    KeyToken::LeftBrace,
-    KeyToken::RightBracket,
-    KeyToken::Backslash,
-    KeyToken::Semicolon,
-    KeyToken::Apostrophe,
-    KeyToken::Grave,
-    KeyToken::Comma,
-    KeyToken::Dot,
-    KeyToken::Slash,
-    KeyToken::NumPad0,
-    KeyToken::NumPad1,
-    KeyToken::NumPad2,
-    KeyToken::NumPad3,
-    KeyToken::NumPad4,
-    KeyToken::NumPad5,
-    KeyToken::NumPad6,
-    KeyToken::NumPad7,
-    KeyToken::NumPad8,
-    KeyToken::NumPad9,
-    KeyToken::NumEnter,
-    KeyToken::NumPlus,
-    KeyToken::NumMinus,
-    KeyToken::NumSlash,
-    KeyToken::NumStar,
-    KeyToken::NumDot,
-    KeyToken::PrintScreen,
-    KeyToken::ScrollLock,
-    KeyToken::Pause,
-    KeyToken::CapsLock,
-    KeyToken::NumLock,
-    KeyToken::VolumeUp,
-    KeyToken::VolumeDown,
-    KeyToken::Mute,
-    KeyToken::LeftShift,
-    KeyToken::LeftCtrl,
-    KeyToken::LeftAlt,
-];
-
-const ALL_MODIFIERS: &[Modifier] = &[
-    Modifier::Ctrl,
-    Modifier::Shift,
-    Modifier::Alt,
-    Modifier::Super,
-    Modifier::CtrlR,
-    Modifier::ShiftR,
-    Modifier::AltR,
-    Modifier::SuperR,
-];
 
 const ALL_MOUSE_BUTTONS: &[MouseButton] = &[
     MouseButton::Left,

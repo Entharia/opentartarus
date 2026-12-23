@@ -60,6 +60,12 @@ pub const COLOR_ACCENT_PRESSED: Color = rgb(0x2a, 0x6d, 0xc2);
 pub const COLOR_ACCENT_SOFT: Color = rgba(0x35, 0x84, 0xe4, ACCENT_SOFT_ALPHA);
 pub const COLOR_OK: Color = rgb(0x3a, 0xd0, 0x7f);
 pub const COLOR_DANGER: Color = rgb(0xe0, 0x5a, 0x5a);
+/// Record is red, the colour every recorder has used since tape. It is the
+/// same red as danger, so the palette keeps one red, but it carries its own
+/// name: recording a key destroys nothing.
+pub const COLOR_RECORD: Color = COLOR_DANGER;
+pub const COLOR_RECORD_HOVER: Color = rgb(0xe9, 0x6e, 0x6e);
+pub const COLOR_RECORD_PRESSED: Color = rgb(0xc4, 0x47, 0x47);
 
 // Window and band sizes.
 pub const WINDOW_WIDTH: f32 = 1120.0;

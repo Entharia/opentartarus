@@ -15,12 +15,11 @@ pub const ABS_RY: u16 = 4;
 pub const ABS_HAT0X: u16 = 16;
 pub const ABS_HAT0Y: u16 = 17;
 
-/// The Tartarus Pro's analog stick reports 0..=255 around 128.
-const ANALOG_AXIS_CENTER: i32 = 128;
-const ANALOG_AXIS_MAX: i32 = 255;
-/// The Tartarus V2 Pro's thumbstick is a gamepad (xpad) stick: -32768..=32767
-/// around 0, with up and left negative.
-const GAMEPAD_AXIS_CENTER: i32 = 0;
+/// The V2 Pro's thumbstick is the only stick axis any shipped pad reports:
+/// a gamepad (xpad) stick, -32768..=32767 around 0, up and left negative.
+/// The V2's thumb pad and the Pro's stick both send four plain key codes,
+/// so neither reaches the axis path.
+pub const GAMEPAD_AXIS_CENTER: i32 = 0;
 pub const GAMEPAD_AXIS_MAX: i32 = 32767;
 
 const KEY_ESC: u16 = 1;
@@ -129,7 +128,6 @@ const KEY_VOLUMEUP: u16 = 115;
 const KEY_PAUSE: u16 = 119;
 const KEY_LEFTMETA: u16 = 125;
 const KEY_RIGHTMETA: u16 = 126;
-const KEY_F24: u16 = 194;
 /// What the daemon reports the V2 Pro's Hypershift button as. The pad sends
 /// it only on its Razer HID interface, never as an input event.
 pub const KEY_FN: u16 = 464;
@@ -146,35 +144,6 @@ pub const BTN_EXTRA: u16 = 276;
 const WHEEL_UP: i32 = 1;
 const WHEEL_DOWN: i32 = -1;
 pub const KEY_PRESS_QUALIFIER: i32 = 1;
-
-/// Keypad plus wheel/mode fixture shared by production maps and tests.
-/// Qualifier is applied in [`KeyMap`]: press `1` for keys, `+1`/`-1` for wheel.
-const V2_KEYS: &[(KeyId, u16, u16)] = &[
-    (KeyId::Kp01, EV_KEY, KEY_1),
-    (KeyId::Kp02, EV_KEY, KEY_2),
-    (KeyId::Kp03, EV_KEY, KEY_3),
-    (KeyId::Kp04, EV_KEY, KEY_4),
-    (KeyId::Kp05, EV_KEY, KEY_5),
-    (KeyId::Kp06, EV_KEY, KEY_6),
-    (KeyId::Kp07, EV_KEY, KEY_7),
-    (KeyId::Kp08, EV_KEY, KEY_8),
-    (KeyId::Kp09, EV_KEY, KEY_9),
-    (KeyId::Kp10, EV_KEY, KEY_0),
-    (KeyId::Kp11, EV_KEY, KEY_Q),
-    (KeyId::Kp12, EV_KEY, KEY_W),
-    (KeyId::Kp13, EV_KEY, KEY_E),
-    (KeyId::Kp14, EV_KEY, KEY_R),
-    (KeyId::Kp15, EV_KEY, KEY_T),
-    (KeyId::Kp16, EV_KEY, KEY_Y),
-    (KeyId::Kp17, EV_KEY, KEY_U),
-    (KeyId::Kp18, EV_KEY, KEY_I),
-    (KeyId::Kp19, EV_KEY, KEY_O),
-    (KeyId::Kp20, EV_KEY, KEY_P),
-    (KeyId::WheelUp, EV_REL, REL_WHEEL),
-    (KeyId::WheelDown, EV_REL, REL_WHEEL),
-    (KeyId::WheelClick, EV_KEY, BTN_MIDDLE),
-    (KeyId::Mode, EV_KEY, KEY_F24),
-];
 
 /// What the Tartarus V2 Pro sends on its own, with no software running:
 /// the left of a keyboard. Each key is given the `KeyId` of the V2 key that
@@ -214,6 +183,57 @@ const V2_PRO_KEYS: &[(KeyId, u16, u16)] = &[
     (KeyId::Hypershift, EV_KEY, KEY_FN),
 ];
 
+/// What the Tartarus V2 and the Tartarus Pro send on their own, with no
+/// software running: the left of a keyboard, one key wider than the V2 Pro's
+/// rows. The two pads send the same codes, so they share one table.
+///
+/// Recorded from a real Pro (1532:0244): the 20 keys and the thumb space on
+/// the keyboard node, the wheel on the mouse node, and the stick's four
+/// directions and the mode button as arrow keys and left alt on the boot
+/// keyboard node.
+///
+/// Recorded from a real V2 (1532:022b, bcdDevice 0200) in driver mode, the
+/// mode OpenRazer sets: the 20 keys, the thumb pad's four directions and the
+/// mode button on the extra-keys node, the wheel on the mouse node, and no
+/// keys at all on the boot keyboard node. In normal device mode the keys
+/// arrive on the boot keyboard node instead.
+///
+/// Neither pad sends a diagonal of its own: a corner push holds two of the
+/// four directions at once. Neither sends a hat or an axis.
+///
+/// Qualifier is applied in [`KeyMap`]: press `1` for keys, `+1`/`-1` for
+/// wheel.
+const V2_AND_PRO_KEYS: &[(KeyId, u16, u16)] = &[
+    (KeyId::Kp01, EV_KEY, KEY_1),
+    (KeyId::Kp02, EV_KEY, KEY_2),
+    (KeyId::Kp03, EV_KEY, KEY_3),
+    (KeyId::Kp04, EV_KEY, KEY_4),
+    (KeyId::Kp05, EV_KEY, KEY_5),
+    (KeyId::Kp06, EV_KEY, KEY_TAB),
+    (KeyId::Kp07, EV_KEY, KEY_Q),
+    (KeyId::Kp08, EV_KEY, KEY_W),
+    (KeyId::Kp09, EV_KEY, KEY_E),
+    (KeyId::Kp10, EV_KEY, KEY_R),
+    (KeyId::Kp11, EV_KEY, KEY_CAPSLOCK),
+    (KeyId::Kp12, EV_KEY, KEY_A),
+    (KeyId::Kp13, EV_KEY, KEY_S),
+    (KeyId::Kp14, EV_KEY, KEY_D),
+    (KeyId::Kp15, EV_KEY, KEY_F),
+    (KeyId::Kp16, EV_KEY, KEY_LEFTSHIFT),
+    (KeyId::Kp17, EV_KEY, KEY_Z),
+    (KeyId::Kp18, EV_KEY, KEY_X),
+    (KeyId::Kp19, EV_KEY, KEY_C),
+    (KeyId::Kp20, EV_KEY, KEY_SPACE),
+    (KeyId::WheelUp, EV_REL, REL_WHEEL),
+    (KeyId::WheelDown, EV_REL, REL_WHEEL),
+    (KeyId::WheelClick, EV_KEY, BTN_MIDDLE),
+    (KeyId::Mode, EV_KEY, KEY_LEFTALT),
+    (KeyId::ThumbN, EV_KEY, KEY_UP),
+    (KeyId::ThumbE, EV_KEY, KEY_RIGHT),
+    (KeyId::ThumbS, EV_KEY, KEY_DOWN),
+    (KeyId::ThumbW, EV_KEY, KEY_LEFT),
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EvdevTuple {
     pub ev_type: u16,
@@ -227,12 +247,9 @@ pub struct KeyMap {
 }
 
 impl KeyMap {
-    pub fn v2() -> Self {
-        Self::from_table(V2_KEYS)
-    }
-
-    pub fn pro() -> Self {
-        Self::from_table(V2_KEYS)
+    /// The V2 and the Pro send the same codes, so one map serves both.
+    pub fn v2_and_pro() -> Self {
+        Self::from_table(V2_AND_PRO_KEYS)
     }
 
     pub fn v2_pro() -> Self {
@@ -241,8 +258,7 @@ impl KeyMap {
 
     pub fn for_model(model: DeviceModel) -> Self {
         match model {
-            DeviceModel::V2 => Self::v2(),
-            DeviceModel::Pro => Self::pro(),
+            DeviceModel::V2 | DeviceModel::Pro => Self::v2_and_pro(),
             DeviceModel::V2Pro => Self::v2_pro(),
         }
     }
@@ -382,6 +398,11 @@ pub fn token_to_evdev(token: KeyToken) -> u16 {
         KeyToken::LeftShift => KEY_LEFTSHIFT,
         KeyToken::LeftCtrl => KEY_LEFTCTRL,
         KeyToken::LeftAlt => KEY_LEFTALT,
+        KeyToken::LeftMeta => KEY_LEFTMETA,
+        KeyToken::RightShift => KEY_RIGHTSHIFT,
+        KeyToken::RightCtrl => KEY_RIGHTCTRL,
+        KeyToken::RightAlt => KEY_RIGHTALT,
+        KeyToken::RightMeta => KEY_RIGHTMETA,
     }
 }
 
@@ -408,42 +429,10 @@ pub fn mouse_button_to_evdev(button: MouseButton) -> u16 {
     }
 }
 
-pub fn decode_hat(hat_x: i32, hat_y: i32) -> Option<KeyId> {
-    match (hat_x.signum(), hat_y.signum()) {
-        (0, -1) => Some(KeyId::ThumbN),
-        (1, -1) => Some(KeyId::ThumbNe),
-        (1, 0) => Some(KeyId::ThumbE),
-        (1, 1) => Some(KeyId::ThumbSe),
-        (0, 1) => Some(KeyId::ThumbS),
-        (-1, 1) => Some(KeyId::ThumbSw),
-        (-1, 0) => Some(KeyId::ThumbW),
-        (-1, -1) => Some(KeyId::ThumbNw),
-        _ => None,
-    }
-}
-
+/// How far the stick is pushed, from -1.0 to 1.0. Negative is up or left.
 pub fn analog_axis_ratio(value: i32) -> f32 {
-    let travel = (ANALOG_AXIS_MAX - ANALOG_AXIS_CENTER) as f32;
-    (value - ANALOG_AXIS_CENTER) as f32 / travel
-}
-
-/// The resting value of a model's stick axes.
-pub fn analog_axis_center(model: DeviceModel) -> i32 {
-    match model {
-        DeviceModel::V2Pro => GAMEPAD_AXIS_CENTER,
-        DeviceModel::V2 | DeviceModel::Pro => ANALOG_AXIS_CENTER,
-    }
-}
-
-/// How far a model's stick is pushed, from -1.0 to 1.0. Negative is up or left.
-pub fn analog_axis_ratio_for(model: DeviceModel, value: i32) -> f32 {
-    match model {
-        DeviceModel::V2Pro => {
-            let travel = (GAMEPAD_AXIS_MAX - GAMEPAD_AXIS_CENTER) as f32;
-            ((value - GAMEPAD_AXIS_CENTER) as f32 / travel).clamp(-1.0, 1.0)
-        }
-        DeviceModel::V2 | DeviceModel::Pro => analog_axis_ratio(value),
-    }
+    let travel = (GAMEPAD_AXIS_MAX - GAMEPAD_AXIS_CENTER) as f32;
+    ((value - GAMEPAD_AXIS_CENTER) as f32 / travel).clamp(-1.0, 1.0)
 }
 
 #[cfg(test)]
@@ -462,29 +451,35 @@ mod tests {
     }
 
     #[test]
-    fn v2_fixture_kp01_kp02_and_model_coverage() {
-        let v2 = KeyMap::v2();
+    fn the_v2_and_the_pro_share_one_map_and_cover_both_models() {
+        let map = KeyMap::v2_and_pro();
         assert_eq!(
-            v2.resolve(EvdevTuple {
+            map.resolve(EvdevTuple {
                 ev_type: 1,
                 code: 2,
                 qualifier: 1
             }),
             Some(KeyId::Kp01)
         );
-        assert_eq!(v2.get(1, 2, 1), Some(KeyId::Kp01));
-        assert_eq!(v2.get(1, 3, 1), Some(KeyId::Kp02));
+        assert_eq!(map.get(1, 2, 1), Some(KeyId::Kp01));
+        assert_eq!(map.get(1, 3, 1), Some(KeyId::Kp02));
         for id in keypad_and_wheel_mode() {
-            assert!(v2.contains(id), "V2 map missing {id:?}");
+            assert!(map.contains(id), "map missing {id:?}");
         }
-        let pro = KeyMap::pro();
-        for id in keypad_and_wheel_mode() {
-            assert!(pro.contains(id), "Pro map missing {id:?}");
+        // Both pads send four plain directions; their diagonals never fire.
+        assert!(map.contains(KeyId::ThumbN) && map.contains(KeyId::ThumbW));
+        assert!(!map.contains(KeyId::ThumbNe));
+        assert!(!map.contains(KeyId::AnalogUp));
+        for model in [DeviceModel::V2, DeviceModel::Pro] {
+            assert_eq!(KeyMap::for_model(model).inner, map.inner);
+            for id in KeyId::ALL {
+                assert_eq!(
+                    map.contains(id),
+                    model.has_key(id),
+                    "{model:?} map and has_key disagree on {id:?}"
+                );
+            }
         }
-        assert!(!v2.contains(KeyId::ThumbN));
-        assert!(!v2.contains(KeyId::AnalogUp));
-        assert!(!pro.contains(KeyId::ThumbN));
-        assert!(!pro.contains(KeyId::AnalogUp));
     }
 
     #[test]
@@ -549,11 +544,67 @@ mod tests {
     }
 
     #[test]
+    fn v2_and_pro_fixture_matches_what_the_pads_send() {
+        let map = KeyMap::v2_and_pro();
+        // Recorded row by row from a real Tartarus Pro (1532:0244) and from
+        // a real Tartarus V2 (1532:022b, bcdDevice 0200). Both pads send
+        // these same codes. The thumb space key sits below the rows on the
+        // physical pad.
+        let rows: [&[(u16, KeyId)]; 5] = [
+            &[
+                (KEY_1, KeyId::Kp01),
+                (KEY_2, KeyId::Kp02),
+                (KEY_3, KeyId::Kp03),
+                (KEY_4, KeyId::Kp04),
+                (KEY_5, KeyId::Kp05),
+            ],
+            &[
+                (KEY_TAB, KeyId::Kp06),
+                (KEY_Q, KeyId::Kp07),
+                (KEY_W, KeyId::Kp08),
+                (KEY_E, KeyId::Kp09),
+                (KEY_R, KeyId::Kp10),
+            ],
+            &[
+                (KEY_CAPSLOCK, KeyId::Kp11),
+                (KEY_A, KeyId::Kp12),
+                (KEY_S, KeyId::Kp13),
+                (KEY_D, KeyId::Kp14),
+                (KEY_F, KeyId::Kp15),
+            ],
+            &[
+                (KEY_LEFTSHIFT, KeyId::Kp16),
+                (KEY_Z, KeyId::Kp17),
+                (KEY_X, KeyId::Kp18),
+                (KEY_C, KeyId::Kp19),
+            ],
+            &[(KEY_SPACE, KeyId::Kp20)],
+        ];
+        for row in rows {
+            for (code, id) in row {
+                assert_eq!(map.get(EV_KEY, *code, 1), Some(*id), "code {code}");
+            }
+        }
+        // The wheel on the mouse node, the click with it.
+        assert_eq!(map.get(EV_REL, REL_WHEEL, 1), Some(KeyId::WheelUp));
+        assert_eq!(map.get(EV_REL, REL_WHEEL, -1), Some(KeyId::WheelDown));
+        assert_eq!(map.get(EV_KEY, BTN_MIDDLE, 1), Some(KeyId::WheelClick));
+        // The mode button, and the four directions of the Pro's stick and
+        // of the V2's thumb pad. The Pro sends both on its boot keyboard
+        // node, the V2 on its extra-keys node, so the codes are what the
+        // map keys on.
+        assert_eq!(map.get(EV_KEY, KEY_LEFTALT, 1), Some(KeyId::Mode));
+        assert_eq!(map.get(EV_KEY, KEY_UP, 1), Some(KeyId::ThumbN));
+        assert_eq!(map.get(EV_KEY, KEY_RIGHT, 1), Some(KeyId::ThumbE));
+        assert_eq!(map.get(EV_KEY, KEY_DOWN, 1), Some(KeyId::ThumbS));
+        assert_eq!(map.get(EV_KEY, KEY_LEFT, 1), Some(KeyId::ThumbW));
+    }
+
+    #[test]
     fn gamepad_stick_ratio_is_centred_on_zero() {
-        assert_eq!(analog_axis_ratio_for(DeviceModel::V2Pro, 0), 0.0);
-        assert!((analog_axis_ratio_for(DeviceModel::V2Pro, 32767) - 1.0).abs() < 1e-6);
-        assert!(analog_axis_ratio_for(DeviceModel::V2Pro, -32768) <= -1.0);
-        assert!((analog_axis_ratio_for(DeviceModel::Pro, 255) - 1.0).abs() < 1e-6);
+        assert_eq!(analog_axis_ratio(GAMEPAD_AXIS_CENTER), 0.0);
+        assert!((analog_axis_ratio(GAMEPAD_AXIS_MAX) - 1.0).abs() < 1e-6);
+        assert_eq!(analog_axis_ratio(-GAMEPAD_AXIS_MAX - 1), -1.0, "clamped");
     }
 
     fn keypad_and_wheel_mode() -> [KeyId; 24] {
@@ -586,19 +637,43 @@ mod tests {
     }
 
     #[test]
-    fn a_bare_modifier_key_sends_the_same_code_the_modifier_does() {
-        use crate::types::Modifier;
-        assert_eq!(
-            token_to_evdev(KeyToken::LeftShift),
-            modifier_to_evdev(Modifier::Shift)
-        );
-        assert_eq!(
-            token_to_evdev(KeyToken::LeftCtrl),
-            modifier_to_evdev(Modifier::Ctrl)
-        );
-        assert_eq!(
-            token_to_evdev(KeyToken::LeftAlt),
-            modifier_to_evdev(Modifier::Alt)
-        );
+    fn every_bare_modifier_key_sends_the_same_code_its_modifier_does() {
+        use crate::types::ALL_KEY_TOKENS;
+        for token in ALL_KEY_TOKENS {
+            let Some(modifier) = token.as_modifier() else {
+                continue;
+            };
+            assert_eq!(
+                token_to_evdev(*token),
+                modifier_to_evdev(modifier),
+                "{token:?} and {modifier:?} must send one code"
+            );
+        }
+    }
+
+    #[test]
+    fn all_eight_modifier_keys_send_their_own_linux_code() {
+        for (token, code) in [
+            (KeyToken::LeftShift, KEY_LEFTSHIFT),
+            (KeyToken::LeftCtrl, KEY_LEFTCTRL),
+            (KeyToken::LeftAlt, KEY_LEFTALT),
+            (KeyToken::LeftMeta, KEY_LEFTMETA),
+            (KeyToken::RightShift, KEY_RIGHTSHIFT),
+            (KeyToken::RightCtrl, KEY_RIGHTCTRL),
+            (KeyToken::RightAlt, KEY_RIGHTALT),
+            (KeyToken::RightMeta, KEY_RIGHTMETA),
+        ] {
+            assert_eq!(token_to_evdev(token), code, "{token:?}");
+        }
+    }
+
+    #[test]
+    fn no_two_keys_send_the_same_code() {
+        use crate::types::ALL_KEY_TOKENS;
+        let mut codes: Vec<u16> = ALL_KEY_TOKENS.iter().map(|t| token_to_evdev(*t)).collect();
+        let total = codes.len();
+        codes.sort_unstable();
+        codes.dedup();
+        assert_eq!(codes.len(), total, "two keys share a Linux code");
     }
 }

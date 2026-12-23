@@ -3,18 +3,17 @@ use opentartarus_core::error::ErrorCode;
 use opentartarus_core::ipc::{EventMethod, Method};
 use opentartarus_core::keymap::{mouse_button_to_evdev, EV_KEY, EV_REL, KEY_FN, REL_WHEEL};
 use opentartarus_core::lighting::LightingClient;
-use opentartarus_core::pack::SHIPPED_IDS;
 use opentartarus_core::paths::Paths;
 use opentartarus_core::record::RecordReason;
 use opentartarus_core::remap::{Clock, RawEvent, RemapEngine};
-use opentartarus_core::store::{read_active_id, read_stick_rotation};
+use opentartarus_core::store::read_stick_rotation;
 use opentartarus_core::types::{DeviceModel, KeyId, Layer, MouseButton, ScrollDir};
 use opentartarus_daemon::device::{
     busy_decision, classify_device_io, detect_status, device_ui_state, enumerate_tartarus,
-    grab_conflict_status_value, grab_targets, lookup_event_holders, pick_first, scan_interval_ms,
+    grab_conflict_status_value, lookup_event_holders, pick_first, scan_interval_ms,
     snapshot_changed, BusyDecision, DetectStatus, Detected, DeviceIoKind, DeviceUiState,
 };
-use opentartarus_daemon::handler::{handle_request, DaemonState};
+use opentartarus_daemon::handler::{handle_request, restore_active_profile, DaemonState};
 use opentartarus_daemon::hypershift::HypershiftReader;
 use opentartarus_daemon::perms::{probe_evdev_readable, probe_uinput};
 use opentartarus_daemon::playback::{
@@ -23,7 +22,7 @@ use opentartarus_daemon::playback::{
 use opentartarus_daemon::server::{accept_loop, bind_exclusive, emit_event, listen_error_code};
 use opentartarus_daemon::spawn_ui::UiSupervisor;
 use opentartarus_daemon::tray::{
-    spawn_tray, tray_name_from_applied_params, tray_name_from_profile_id, TrayCmd,
+    active_profile_name, profiles_from_rows, spawn_tray, TrayCmd, TrayProfile,
 };
 use opentartarus_daemon::uinput_sink::{token_from_evdev, UinputSink};
 use opentartarus_daemon::{daemon_lighting, set_daemon_lighting_usb, DaemonLighting};
@@ -34,9 +33,9 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tokio::signal::unix::{signal, Signal, SignalKind};
 use tokio::sync::broadcast;
 
-const DEFAULT_PROFILE_NAME: &str = "Default";
 const POLL_INTERVAL_MS: u64 = 250;
 const POLL_INTERVAL: Duration = Duration::from_millis(POLL_INTERVAL_MS);
 const TICK_INTERVAL_MS: u64 = 10;
@@ -47,8 +46,8 @@ const KEY_DOWN: i32 = 1;
 const HYPERSHIFT_RETRY: Duration = Duration::from_secs(1);
 const HYPERSHIFT_RETRY_GIVE_UP: Duration = Duration::from_secs(30);
 const EV_SYN: u16 = 0;
-const ALREADY_RUNNING_EXIT: i32 = 1;
 const SUCCESS_EXIT: i32 = 0;
+const FAILURE_EXIT: i32 = 1;
 
 struct SystemClock;
 
@@ -71,12 +70,25 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-fn active_profile_name<L: LightingClient>(state: &DaemonState<L>) -> String {
-    state
-        .active_id
-        .as_deref()
-        .map(tray_name_from_profile_id)
-        .unwrap_or_else(|| DEFAULT_PROFILE_NAME.to_string())
+/// Every profile the window would list, as the tray needs them. It goes
+/// through the same request the window uses, so the two never disagree about
+/// which profiles there are or what they are called.
+fn tray_profiles<L: LightingClient>(state: &mut DaemonState<L>) -> Vec<TrayProfile> {
+    match handle_request(state, Method::ListProfiles, json!({}), now_ms()) {
+        Ok(result) => profiles_from_rows(&result),
+        Err(code) => {
+            log::write(&code.log_line(None));
+            Vec::new()
+        }
+    }
+}
+
+/// The profile list and the name of the live one, read together so the tray
+/// submenu and the tooltip always come from the same moment.
+fn tray_state<L: LightingClient>(state: &mut DaemonState<L>) -> (Vec<TrayProfile>, String) {
+    let profiles = tray_profiles(state);
+    let name = active_profile_name(state.active_id.as_deref(), &profiles);
+    (profiles, name)
 }
 
 const USB_ID_HEX_WIDTH: usize = 4;
@@ -102,10 +114,14 @@ fn device_event_params<L: LightingClient>(state: &DaemonState<L>) -> serde_json:
 
 #[tokio::main]
 async fn main() {
+    // A machine can have more than one thing set to start the daemon at
+    // login. The first one to take the lock does the work and the rest find
+    // it already running, which is the wanted outcome, not a failure. Saying
+    // so with a success code keeps a service manager from starting them
+    // again and again.
     let code = match run().await {
-        Ok(()) => SUCCESS_EXIT,
-        Err(ErrorCode::AlreadyRunning) => ALREADY_RUNNING_EXIT,
-        Err(_) => ALREADY_RUNNING_EXIT,
+        Ok(()) | Err(ErrorCode::AlreadyRunning) => SUCCESS_EXIT,
+        Err(_) => FAILURE_EXIT,
     };
     std::process::exit(code);
 }
@@ -114,8 +130,10 @@ async fn run() -> Result<(), ErrorCode> {
     let paths = Paths::from_env();
     log::init(&paths.log_file);
 
-    let listener = match bind_exclusive(&paths.socket) {
-        Ok(listener) => listener,
+    // The lock has to outlive the socket: dropping it would let a second
+    // daemon in while this one is still running.
+    let (listener, _instance_lock) = match bind_exclusive(&paths.socket) {
+        Ok(held) => held,
         Err(err) => {
             let code = listen_error_code(&err);
             log::write(&code.log_line(Some(&err.to_string())));
@@ -166,18 +184,11 @@ async fn run() -> Result<(), ErrorCode> {
     };
     state.engine.set_stick_rotation(state.stick_rotation_deg);
 
-    if let Ok(Some(id)) = read_active_id(&paths) {
-        if SHIPPED_IDS.contains(&id.as_str()) {
-            let _ = handle_request(
-                &mut state,
-                Method::ApplyProfile,
-                json!({ "id": id }),
-                now_ms(),
-            );
-        }
+    if let Err(code) = restore_active_profile(&mut state) {
+        log::write(&code.log_line(None));
     }
 
-    let profile_name = active_profile_name(&state);
+    let (tray_profile_rows, profile_name) = tray_state(&mut state);
     let state = Arc::new(Mutex::new(state));
     let sink = Arc::new(Mutex::new(sink));
     let quit = Arc::new(AtomicBool::new(false));
@@ -187,7 +198,7 @@ async fn run() -> Result<(), ErrorCode> {
     let mut events_rx = event_tx.subscribe();
     let (tray_tx, mut tray_rx) = tokio::sync::mpsc::unbounded_channel();
 
-    let tray_icon = tray::OpenTartarusTray::new(profile_name, tray_tx.clone());
+    let tray_icon = tray::OpenTartarusTray::new(profile_name, tray_profile_rows, tray_tx.clone());
     let tray_handle = spawn_tray(tray_icon).await;
     let _tray_keep_alive = tray_tx;
 
@@ -221,6 +232,10 @@ async fn run() -> Result<(), ErrorCode> {
         });
     }
 
+    let mut terminate = signal(SignalKind::terminate()).map_err(|err| {
+        log::write(&ErrorCode::Io.log_line(Some(&err.to_string())));
+        ErrorCode::Io
+    })?;
     let mut ui = UiSupervisor::new();
     loop {
         tokio::select! {
@@ -265,23 +280,39 @@ async fn run() -> Result<(), ErrorCode> {
             }
             event = events_rx.recv() => {
                 match event {
-                    Ok(msg) if msg.method == EventMethod::ProfileApplied => {
-                        if let Some(name) = tray_name_from_applied_params(&msg.params) {
-                            if let Some(handle) = &tray_handle {
-                                handle
-                                    .update(|tray_state| tray_state.profile_name = name)
-                                    .await;
-                            }
-                        }
-                    }
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                        let name = {
-                            let st = state.lock().expect("daemon state");
-                            active_profile_name(&st)
+                    // A profile was applied, the set of profiles changed,
+                    // or events were missed. In each case the tray is told
+                    // again what the profiles are and which one is live.
+                    Ok(msg)
+                        if matches!(
+                            msg.method,
+                            EventMethod::ProfileApplied | EventMethod::ProfilesChanged
+                        ) =>
+                    {
+                        let (profiles, name) = {
+                            let mut st = state.lock().expect("daemon state");
+                            tray_state(&mut st)
                         };
                         if let Some(handle) = &tray_handle {
                             handle
-                                .update(|tray_state| tray_state.profile_name = name)
+                                .update(|tray| {
+                                    tray.profiles = profiles;
+                                    tray.profile_name = name;
+                                })
+                                .await;
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        let (profiles, name) = {
+                            let mut st = state.lock().expect("daemon state");
+                            tray_state(&mut st)
+                        };
+                        if let Some(handle) = &tray_handle {
+                            handle
+                                .update(|tray| {
+                                    tray.profiles = profiles;
+                                    tray.profile_name = name;
+                                })
                                 .await;
                         }
                     }
@@ -289,7 +320,7 @@ async fn run() -> Result<(), ErrorCode> {
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 }
             }
-            _ = tokio::signal::ctrl_c() => {
+            _ = stop_requested(&mut terminate) => {
                 request_quit(&state, &event_tx, &quit);
                 break;
             }
@@ -307,6 +338,15 @@ async fn run() -> Result<(), ErrorCode> {
     }
     let _ = std::fs::remove_file(&paths.socket);
     Ok(())
+}
+
+/// Resolves on Ctrl+C, or on the stop signal a service manager sends, so
+/// both ends of a session leave the window told and the socket removed.
+async fn stop_requested(terminate: &mut Signal) {
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        _ = terminate.recv() => {}
+    }
 }
 
 fn request_quit<L: LightingClient>(
@@ -350,52 +390,50 @@ fn device_loop(
             let detected = pick_first(enumerate_tartarus());
             let status = detect_status(detected.as_ref(), probe_evdev_readable);
             match (status, detected) {
-                (DetectStatus::Present, Some(detected)) => {
-                    match grab_nodes(grab_targets(&detected)) {
-                        Ok(devices) => {
-                            grabbed = devices;
-                            grabbed_ids = Some((detected.vid, detected.pid, detected.model));
-                            grabbed_nodes = grab_targets(&detected).to_vec();
-                            gamepad_idx = grabbed_nodes
-                                .iter()
-                                .enumerate()
-                                .filter(|(_, path)| detected.gamepad_nodes.contains(path))
-                                .map(|(index, _)| index)
-                                .collect();
-                            gamepad_held = true;
-                            if detected.model.has_key(KeyId::Hypershift) {
-                                hypershift = HypershiftReader::open(detected.vid, detected.pid);
-                                if hypershift.is_none() {
-                                    let now = Instant::now();
-                                    hypershift_retry = Some((now, now + HYPERSHIFT_RETRY));
-                                }
+                (DetectStatus::Present, Some(detected)) => match grab_nodes(&detected.nodes) {
+                    Ok(devices) => {
+                        grabbed = devices;
+                        grabbed_ids = Some((detected.vid, detected.pid, detected.model));
+                        grabbed_nodes = detected.nodes.clone();
+                        gamepad_idx = grabbed_nodes
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, path)| detected.gamepad_nodes.contains(path))
+                            .map(|(index, _)| index)
+                            .collect();
+                        gamepad_held = true;
+                        if detected.model.has_key(KeyId::Hypershift) {
+                            hypershift = HypershiftReader::open(detected.vid, detected.pid);
+                            if hypershift.is_none() {
+                                let now = Instant::now();
+                                hypershift_retry = Some((now, now + HYPERSHIFT_RETRY));
                             }
-                            last_ui = Some(device_ui_state(
-                                DetectStatus::Present,
-                                Some(detected.model),
-                                false,
-                            ));
-                            on_device_appeared(&state, &detected, &events, &epoch);
                         }
-                        Err(fail) => {
-                            let grab_conflict = fail.code == ErrorCode::GrabConflict;
-                            let next = device_ui_state(
-                                DetectStatus::Present,
-                                Some(detected.model),
-                                grab_conflict,
-                            );
-                            publish_idle_detect(
-                                &state,
-                                &events,
-                                &mut last_ui,
-                                next,
-                                Some(detected.vid),
-                                Some(detected.pid),
-                                Some(fail),
-                            );
-                        }
+                        last_ui = Some(device_ui_state(
+                            DetectStatus::Present,
+                            Some(detected.model),
+                            false,
+                        ));
+                        on_device_appeared(&state, &detected, &events, &epoch);
                     }
-                }
+                    Err(fail) => {
+                        let grab_conflict = fail.code == ErrorCode::GrabConflict;
+                        let next = device_ui_state(
+                            DetectStatus::Present,
+                            Some(detected.model),
+                            grab_conflict,
+                        );
+                        publish_idle_detect(
+                            &state,
+                            &events,
+                            &mut last_ui,
+                            next,
+                            Some(detected.vid),
+                            Some(detected.pid),
+                            Some(fail),
+                        );
+                    }
+                },
                 (DetectStatus::Permission, Some(detected)) => {
                     let next =
                         device_ui_state(DetectStatus::Permission, Some(detected.model), false);
@@ -432,6 +470,7 @@ fn device_loop(
         }
 
         if !grabbed_nodes.iter().all(|path| path.exists()) {
+            release_held_input(&state, &sink, &epoch);
             grabbed.clear();
             grabbed_ids = None;
             grabbed_nodes.clear();
@@ -447,8 +486,9 @@ fn device_loop(
 
         if !gamepad_idx.is_empty() {
             let want = state.lock().expect("daemon state").engine.binds_stick();
-            if want != gamepad_held {
-                hold_gamepads(&mut grabbed, &gamepad_idx, want);
+            // A failed grab, say while a game holds the node, is tried
+            // again on the next pass.
+            if want != gamepad_held && hold_gamepads(&mut grabbed, &gamepad_idx, want) {
                 gamepad_held = want;
             }
         }
@@ -504,6 +544,7 @@ fn device_loop(
             }
         }
         if disconnect {
+            release_held_input(&state, &sink, &epoch);
             grabbed.clear();
             grabbed_ids = None;
             grabbed_nodes.clear();
@@ -698,7 +739,11 @@ fn grab_nodes(nodes: &[PathBuf]) -> Result<Vec<evdev::Device>, GrabFail> {
 /// gives them back when it does not, so an unbound stick still works as a
 /// gamepad. The daemon keeps reading them either way; the remap engine drops
 /// stick input it has no binding for.
-fn hold_gamepads(devices: &mut [evdev::Device], indexes: &[usize], hold: bool) {
+///
+/// Returns whether every node is now as asked. evdev skips a node that is
+/// already as asked, so a retry only touches the nodes that failed.
+fn hold_gamepads(devices: &mut [evdev::Device], indexes: &[usize], hold: bool) -> bool {
+    let mut all_done = true;
     for &index in indexes {
         let Some(device) = devices.get_mut(index) else {
             continue;
@@ -706,8 +751,21 @@ fn hold_gamepads(devices: &mut [evdev::Device], indexes: &[usize], hold: bool) {
         let result = if hold { device.grab() } else { device.ungrab() };
         if let Err(err) = result {
             log::write(&ErrorCode::Io.log_line(Some(&err.to_string())));
+            all_done = false;
         }
     }
+    all_done
+}
+
+/// Lets go of every key and of the stick before the pad's engine is dropped,
+/// so an unplug leaves no key held and the virtual controller centred.
+fn release_held_input(
+    state: &Mutex<DaemonState<DaemonLighting>>,
+    sink: &Mutex<Option<UinputSink>>,
+    epoch: &EngineEpoch,
+) {
+    state.lock().expect("daemon state").engine.release_all();
+    tick_remap(state, sink, epoch);
 }
 
 fn open_and_grab(path: &PathBuf) -> std::io::Result<evdev::Device> {
